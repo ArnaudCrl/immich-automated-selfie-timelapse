@@ -379,28 +379,26 @@ impl ObstructionConfig {
     }
 }
 
-/// Eye filter configuration for blink detection.
-///
-/// Uses the OCEC ONNX model on each eye, located from the facial landmarks.
+/// Eye filter configuration (blink detection).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EyeFilterConfig {
-    /// Whether eye filtering is enabled.
+    /// Whether the eye filter is enabled.
     pub enabled: bool,
 
-    /// Minimum probability that the eyes are open (0.0-1.0), averaged over both eyes.
-    #[serde(default = "default_min_open_probability")]
-    pub min_open_probability: f32,
+    /// Photos where the eyes are more closed than this are skipped, from 0 (wide open) to 1.
+    #[serde(default = "default_max_closed")]
+    pub max_closed: f32,
 }
 
-fn default_min_open_probability() -> f32 {
-    0.2
+fn default_max_closed() -> f32 {
+    0.3
 }
 
 impl Default for EyeFilterConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            min_open_probability: default_min_open_probability(),
+            max_closed: default_max_closed(),
         }
     }
 }
@@ -408,9 +406,9 @@ impl Default for EyeFilterConfig {
 impl EyeFilterConfig {
     /// Validate the configuration values.
     pub fn validate(&self) -> Result<()> {
-        if self.enabled && !(0.0..=1.0).contains(&self.min_open_probability) {
+        if self.enabled && !(0.0..=1.0).contains(&self.max_closed) {
             return Err(Error::Config(
-                "Eye filter min_open_probability must be between 0.0 and 1.0".to_string(),
+                "Eye filter max_closed must be between 0.0 and 1.0".to_string(),
             ));
         }
         Ok(())

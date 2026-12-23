@@ -6,11 +6,13 @@
 pub mod classifier;
 pub mod dlib_landmarks;
 pub mod dmhead;
+pub mod face_mesh;
 pub mod face_parser;
 
 pub use classifier::Classifier;
 pub use dlib_landmarks::DlibLandmarks;
 pub use dmhead::DMHeadModel;
+pub use face_mesh::FaceMesh;
 pub use face_parser::FaceParser;
 
 use crate::error::{Error, Result};

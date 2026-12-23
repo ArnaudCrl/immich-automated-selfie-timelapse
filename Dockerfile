@@ -6,7 +6,18 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-# Stage 2: Build Rust binary
+# Stage 2: Convert the MediaPipe face models to ONNX
+FROM python:3.11-slim AS models-build
+RUN case "$(uname -m)" in x86_64) tensorflow=tensorflow-cpu ;; *) tensorflow=tensorflow ;; esac && \
+    pip install --no-cache-dir "$tensorflow==2.15.1" tf2onnx==1.16.1 onnx==1.15.0 "numpy<2"
+WORKDIR /models
+RUN python -c "import urllib.request; urllib.request.urlretrieve('https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task', 'face_landmarker.task')" && \
+    echo "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff  face_landmarker.task" | sha256sum -c && \
+    python -m zipfile -e face_landmarker.task . && \
+    python -m tf2onnx.convert --opset 16 --tflite face_landmarks_detector.tflite --output face_mesh.onnx && \
+    python -m tf2onnx.convert --opset 16 --tflite face_blendshapes.tflite --output face_expressions.onnx
+
+# Stage 3: Build Rust binary
 FROM ubuntu:24.04 AS rust-build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates \
@@ -48,7 +59,7 @@ RUN mkdir src && \
 COPY src/ src/
 RUN touch src/main.rs src/lib.rs && cargo build --release
 
-# Stage 3: Runtime image
+# Stage 4: Runtime image
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -72,9 +83,6 @@ RUN mkdir -p models && \
     curl -fsSL -o models/sgc_is_s_48x48.onnx \
         https://github.com/PINTO0309/SGC/releases/download/onnx/sgc_is_s_48x48.onnx && \
     echo "005daa03aaa0f7120d94300e1115633cd886f7846e4321af11854bfd880873da  models/sgc_is_s_48x48.onnx" | sha256sum -c && \
-    curl -fsSL -o models/ocec_s.onnx \
-        https://github.com/PINTO0309/OCEC/releases/download/onnx/ocec_s.onnx && \
-    echo "9a346a08b256ad70725044cd2aa582858e108c6f45d42a9c3415afc604ba9b64  models/ocec_s.onnx" | sha256sum -c && \
     curl -fsSL -o models/segformer_b0.onnx \
         https://github.com/yakhyo/face-parsing/releases/download/weights/segformer_b0.onnx && \
     echo "4054872cbc2e7a3c3c7249ecc5339ea3ee0781df20bf6a9210ba2cd26d42c04a  models/segformer_b0.onnx" | sha256sum -c && \
@@ -86,6 +94,7 @@ RUN mkdir -p models && \
     apt-get purge -y --autoremove bzip2
 
 # Copy artifacts from build stages
+COPY --from=models-build /models/face_mesh.onnx /models/face_expressions.onnx ./models/
 COPY --from=rust-build /opt/onnxruntime/lib/libonnxruntime.so.1 /usr/local/lib/
 RUN ldconfig
 COPY --from=rust-build /app/target/release/immich-timelapse ./

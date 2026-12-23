@@ -6,6 +6,8 @@ use super::traits::{computed_keys, PipelineContext};
 const HALF_SHARPNESS: f32 = 300.0;
 /// Head rotation, in degrees, for which the pose score reaches 0.
 const MAX_POSE_ANGLE: f32 = 30.0;
+/// Eye closure for which the eye score reaches 0.
+const MAX_EYES_CLOSED: f32 = 0.55;
 /// Lowest value of each part of the score. Avoids a null score because of a single
 /// measure, so that the worst photos can still be compared.
 const MIN_PART: f32 = 0.05;
@@ -16,8 +18,8 @@ pub struct QualityMetrics {
     pub sharpness: Option<f32>,
     /// Yaw and pitch of the head, in degrees.
     pub pose: Option<(f32, f32)>,
-    /// Probability that the eyes are open.
-    pub eyes_open: Option<f32>,
+    /// How closed the eyes are, from 0 to 1.
+    pub eyes_closed: Option<f32>,
 }
 
 impl QualityMetrics {
@@ -33,7 +35,7 @@ impl QualityMetrics {
                 .get_computed(computed_keys::HEAD_POSE)
                 .and_then(|v| v.as_head_pose())
                 .map(|pose| (pose.yaw, pose.pitch)),
-            eyes_open: float(computed_keys::EYES_OPEN),
+            eyes_closed: float(computed_keys::EYES_CLOSED),
         }
     }
 
@@ -48,8 +50,10 @@ impl QualityMetrics {
             .map(|(yaw, pitch)| 1.0 - yaw.hypot(pitch - neutral_pitch) / MAX_POSE_ANGLE);
         let sharpness = self.sharpness.map(|v| v / (v + HALF_SHARPNESS));
 
+        let eyes = self.eyes_closed.map(|v| 1.0 - v / MAX_EYES_CLOSED);
+
         let (mut sum, mut total_weight) = (0.0, 0.0);
-        for (part, weight) in [(pose, 2.0), (sharpness, 1.0), (self.eyes_open, 1.0)] {
+        for (part, weight) in [(pose, 2.0), (sharpness, 1.0), (eyes, 1.0)] {
             if let Some(part) = part {
                 sum += weight * part.clamp(MIN_PART, 1.0).ln();
                 total_weight += weight;
@@ -66,26 +70,26 @@ impl QualityMetrics {
 mod tests {
     use super::*;
 
-    fn metrics(sharpness: f32, yaw: f32, pitch: f32, eyes_open: f32) -> QualityMetrics {
+    fn metrics(sharpness: f32, yaw: f32, pitch: f32, eyes_closed: f32) -> QualityMetrics {
         QualityMetrics {
             sharpness: Some(sharpness),
             pose: Some((yaw, pitch)),
-            eyes_open: Some(eyes_open),
+            eyes_closed: Some(eyes_closed),
         }
     }
 
     #[test]
     fn test_better_photos_score_higher() {
-        let good = metrics(500.0, 5.0, 0.0, 0.9).score(0.0);
-        assert!(good > metrics(100.0, 5.0, 0.0, 0.9).score(0.0));
-        assert!(good > metrics(500.0, 15.0, 0.0, 0.9).score(0.0));
-        assert!(good > metrics(500.0, 5.0, 0.0, 0.3).score(0.0));
+        let good = metrics(500.0, 5.0, 0.0, 0.1).score(0.0);
+        assert!(good > metrics(100.0, 5.0, 0.0, 0.1).score(0.0));
+        assert!(good > metrics(500.0, 15.0, 0.0, 0.1).score(0.0));
+        assert!(good > metrics(500.0, 5.0, 0.0, 0.4).score(0.0));
         assert!((0.0..=1.0).contains(&good));
     }
 
     #[test]
     fn test_pitch_is_relative_to_neutral_pitch() {
-        let photo = metrics(500.0, 0.0, -10.0, 0.9);
+        let photo = metrics(500.0, 0.0, -10.0, 0.1);
         assert!(photo.score(-10.0) > photo.score(0.0));
     }
 
@@ -93,7 +97,7 @@ mod tests {
     fn test_missing_measures() {
         assert_eq!(QualityMetrics::default().score(0.0), 0.0);
         let only_eyes = QualityMetrics {
-            eyes_open: Some(0.5),
+            eyes_closed: Some(MAX_EYES_CLOSED / 2.0),
             ..Default::default()
         };
         assert!((only_eyes.score(0.0) - 0.5).abs() < 1e-6);

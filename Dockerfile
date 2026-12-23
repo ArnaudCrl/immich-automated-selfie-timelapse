@@ -16,6 +16,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
 ENV PATH="/root/.cargo/bin:${PATH}"
 
+# Use Microsoft's ONNX Runtime instead of the static library downloaded by the ort crate.
+# The latter is built with AVX enabled and crashes at startup on CPUs without it,
+# while Microsoft's build detects the CPU features at runtime.
+# The version must match the one expected by the ort crate (2.0.0-rc.11 => 1.23).
+RUN case "$(dpkg --print-architecture)" in \
+        amd64) arch=x64; sha=1fa4dcaef22f6f7d5cd81b28c2800414350c10116f5fdd46a2160082551c5f9b ;; \
+        arm64) arch=aarch64; sha=7c63c73560ed76b1fac6cff8204ffe34fe180e70d6582b5332ec094810241e5c ;; \
+        *) echo "Unsupported architecture" >&2; exit 1 ;; \
+    esac && \
+    curl -fsSL -o /tmp/onnxruntime.tgz \
+        "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-${arch}-1.23.2.tgz" && \
+    echo "${sha}  /tmp/onnxruntime.tgz" | sha256sum -c && \
+    mkdir -p /opt/onnxruntime && \
+    tar -xzf /tmp/onnxruntime.tgz -C /opt/onnxruntime --strip-components=1 && \
+    rm /tmp/onnxruntime.tgz
+ENV ORT_LIB_LOCATION=/opt/onnxruntime/lib
+ENV ORT_PREFER_DYNAMIC_LINK=1
+
 WORKDIR /app
 
 # Cache dependency build
@@ -59,6 +77,8 @@ RUN mkdir -p models && \
     apt-get purge -y --autoremove bzip2
 
 # Copy artifacts from build stages
+COPY --from=rust-build /opt/onnxruntime/lib/libonnxruntime.so.1 /usr/local/lib/
+RUN ldconfig
 COPY --from=rust-build /app/target/release/immich-timelapse ./
 COPY --from=frontend-build /app/frontend/dist/ ./frontend/dist/
 

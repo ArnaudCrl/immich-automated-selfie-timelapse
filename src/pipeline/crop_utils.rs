@@ -4,7 +4,7 @@
 
 use crate::error::{Error, Result};
 use crate::immich_api::FaceData;
-use crate::pipeline::BoundingBox;
+use crate::pipeline::{BoundingBox, Point};
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, RgbImage};
 use std::borrow::Cow;
@@ -28,10 +28,31 @@ impl PaddingEdges {
     }
 }
 
+/// Square crop region in original image pixels. May extend outside the image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CropRegion {
+    pub x: i32,
+    pub y: i32,
+    pub size: u32,
+}
+
+impl CropRegion {
+    /// Map a point from the resized crop back to the original image.
+    ///
+    /// Integer coordinates are pixel centers, hence the half pixel offsets.
+    pub fn to_source(&self, point: Point, resized_size: u32) -> Point {
+        let scale = self.size as f32 / resized_size as f32;
+        Point::new(
+            (point.x + 0.5) * scale - 0.5 + self.x as f32,
+            (point.y + 0.5) * scale - 0.5 + self.y as f32,
+        )
+    }
+}
+
 /// Result of cropping a face from an image.
 pub struct CropResult {
-    /// The cropped image at full resolution.
-    pub cropped: DynamicImage,
+    /// Position and size of the crop in the original image.
+    pub region: CropRegion,
     /// The cropped image resized to output size.
     pub resized: DynamicImage,
     /// The face bounding box in crop coordinates.
@@ -128,7 +149,11 @@ pub fn crop_face_with_intermediate(
     };
 
     Ok(CropResult {
-        cropped,
+        region: CropRegion {
+            x: ideal_x1,
+            y: ideal_y1,
+            size: crop_size,
+        },
         resized,
         face_rect,
         padding_fraction,
@@ -173,4 +198,21 @@ fn replicate_coord(c: i32, len: i32) -> i32 {
         return 0;
     }
     c.clamp(0, len - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_crop_region_to_source() {
+        let region = CropRegion {
+            x: -20,
+            y: 40,
+            size: 200,
+        };
+        // The center of the resized crop maps to the center of the region
+        let center = region.to_source(Point::new(49.5, 49.5), 100);
+        assert_eq!((center.x, center.y), (79.5, 139.5));
+    }
 }

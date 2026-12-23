@@ -6,6 +6,7 @@
 use crate::config::Config;
 use crate::immich_api::FaceData;
 use crate::pipeline::types::{BoundingBox, HeadPose, Landmarks};
+use crate::pipeline::CropRegion;
 use async_trait::async_trait;
 use bytes::Bytes;
 use image::DynamicImage;
@@ -165,6 +166,9 @@ pub struct PipelineContext {
     pub raw_bytes: Option<Bytes>,
     /// Decoded image (after decode step).
     pub image: Option<DynamicImage>,
+    /// Original image and the region that `image` was cropped from (after crop step).
+    /// Lets the alignment step sample the original pixels instead of the resized crop.
+    pub source: Option<(DynamicImage, CropRegion)>,
     /// Face bounding box and metadata from Immich.
     pub face_data: FaceData,
     /// Values computed by previous steps (e.g., brightness, landmarks).
@@ -181,6 +185,7 @@ impl PipelineContext {
             timestamp,
             raw_bytes: None,
             image: None,
+            source: None,
             face_data,
             computed: HashMap::new(),
             debug_images: HashMap::new(),

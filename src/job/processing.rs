@@ -11,7 +11,7 @@ use crate::web::AtomicSkipStats;
 use super::TimeIntervalTracker;
 
 use bytes::Bytes;
-use image::ImageFormat;
+use image::codecs::jpeg::JpegEncoder;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -54,6 +54,23 @@ pub enum AssetProcessResult {
     Cancelled { asset_id: String },
 }
 
+/// Quality of the saved frames. They are compressed again when the video is encoded,
+/// so this is higher than the default (75) to avoid accumulating artifacts.
+const JPEG_QUALITY: u8 = 95;
+
+/// Timestamp used for sorting, naming, date overlay and time interval limits.
+///
+/// Prefers the local time where the photo was taken: `file_created_at` is in UTC,
+/// which gives the wrong day for photos taken around midnight.
+fn asset_timestamp(asset: &Asset) -> String {
+    asset
+        .local_date_time
+        .as_ref()
+        .or(asset.file_created_at.as_ref())
+        .unwrap_or(&asset.id)
+        .clone()
+}
+
 /// Process a single asset using the pipeline.
 ///
 /// This function handles:
@@ -74,13 +91,7 @@ pub async fn process_single_asset(
 ) -> AssetProcessResult {
     let asset_id = &asset.id;
 
-    // Generate timestamp-based filename for sorting
-    let timestamp = asset
-        .file_created_at
-        .as_ref()
-        .or(asset.local_date_time.as_ref())
-        .cloned()
-        .unwrap_or_else(|| asset_id.clone());
+    let timestamp = asset_timestamp(asset);
 
     // Create pipeline context
     let mut ctx = PipelineContext::new(asset_id.clone(), timestamp.clone(), face_data.clone());
@@ -178,7 +189,7 @@ pub async fn process_single_asset(
             let encoded = tokio::task::spawn_blocking(move || {
                 let mut buffer = Cursor::new(Vec::new());
                 image
-                    .write_to(&mut buffer, ImageFormat::Jpeg)
+                    .write_with_encoder(JpegEncoder::new_with_quality(&mut buffer, JPEG_QUALITY))
                     .map(|_| buffer.into_inner())
             })
             .await;
@@ -214,5 +225,25 @@ pub async fn process_single_asset(
         } => AssetProcessResult::Skipped { asset_id, reason },
         PipelineResult::Error { asset_id, error } => AssetProcessResult::Error { asset_id, error },
         PipelineResult::Cancelled { asset_id } => AssetProcessResult::Cancelled { asset_id },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_asset_timestamp_prefers_local_time() {
+        let mut asset = Asset {
+            id: "id".to_string(),
+            device_asset_id: None,
+            original_file_name: None,
+            file_created_at: Some("2024-01-01T23:30:00.000Z".to_string()),
+            local_date_time: Some("2024-01-02T00:30:00.000Z".to_string()),
+        };
+        assert_eq!(asset_timestamp(&asset), "2024-01-02T00:30:00.000Z");
+
+        asset.local_date_time = None;
+        assert_eq!(asset_timestamp(&asset), "2024-01-01T23:30:00.000Z");
     }
 }

@@ -30,7 +30,7 @@ impl ProcessingStep for CropAndResizeStep {
     }
 
     async fn execute(&self, mut ctx: PipelineContext, config: &Config) -> StepOutcome {
-        let image = match ctx.require_image("cropping and resizing") {
+        let image = match ctx.take_image("cropping and resizing") {
             Ok(img) => img,
             Err(e) => return StepOutcome::Error { ctx, error: e },
         };
@@ -39,7 +39,7 @@ impl ProcessingStep for CropAndResizeStep {
         let eye_distance = config.processing.alignment.eye_distance;
 
         // Crop returns CropResult with cropped images and face rectangle in crop coordinates
-        match crop_face_with_intermediate(image, &ctx.face_data, output_size, eye_distance) {
+        match crop_face_with_intermediate(&image, &ctx.face_data, output_size, eye_distance) {
             Ok(crop_result) => {
                 // Store padding info for debug visualization
                 ctx.set_computed(
@@ -66,8 +66,9 @@ impl ProcessingStep for CropAndResizeStep {
                 }
 
                 // Use the pre-resized image from the crop function
-                let cropped_size = crop_result.cropped.width();
+                let cropped_size = crop_result.region.size;
                 ctx.image = Some(crop_result.resized);
+                ctx.source = Some((image, crop_result.region));
 
                 // Scale the face rectangle to match the resized image coordinates
                 let scale = output_size as f32 / cropped_size as f32;

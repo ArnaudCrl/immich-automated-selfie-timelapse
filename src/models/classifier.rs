@@ -1,8 +1,7 @@
 //! Small binary image classifiers.
 //!
-//! Model sources (MIT):
+//! Model source (MIT):
 //! - Sunglasses: https://github.com/PINTO0309/SGC
-//! - Open eyes: https://github.com/PINTO0309/OCEC
 //!
 //! Input: RGB image scaled to [0, 1]
 //! Output: probability
@@ -15,7 +14,6 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 static SUNGLASSES: OnceLock<Result<Classifier>> = OnceLock::new();
-static OPEN_EYE: OnceLock<Result<Classifier>> = OnceLock::new();
 
 /// ONNX model returning a single probability for an image.
 pub struct Classifier {
@@ -28,11 +26,6 @@ impl Classifier {
     /// Probability that the person is wearing sunglasses, from an image of the head.
     pub fn sunglasses() -> Result<&'static Classifier> {
         Self::global(&SUNGLASSES, "models/sgc_is_s_48x48.onnx", 48, 48)
-    }
-
-    /// Probability that an eye is open, from an image of the eye.
-    pub fn open_eye() -> Result<&'static Classifier> {
-        Self::global(&OPEN_EYE, "models/ocec_s.onnx", 40, 24)
     }
 
     /// Get a global instance, loading the model on first use.

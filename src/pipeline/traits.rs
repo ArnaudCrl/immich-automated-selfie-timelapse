@@ -22,8 +22,8 @@ pub mod computed_keys {
     pub const BLUR_METRIC: &str = "blur_metric";
     /// Face size in pixels computed by FaceResolutionStep.
     pub const FACE_SIZE: &str = "face_size";
-    /// Probability that the eyes are open computed by EyeFilterStep.
-    pub const EYES_OPEN: &str = "eyes_open";
+    /// How closed the eyes are (0.0 - 1.0) computed by EyeFilterStep.
+    pub const EYES_CLOSED: &str = "eyes_closed";
     /// Facial landmarks (68 points) computed by LandmarksStep.
     pub const LANDMARKS: &str = "landmarks";
     /// Head pose (yaw, pitch, roll) computed by HeadPoseStep.

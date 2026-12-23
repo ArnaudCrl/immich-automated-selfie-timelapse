@@ -22,8 +22,8 @@ pub mod computed_keys {
     pub const BLUR_METRIC: &str = "blur_metric";
     /// Face size in pixels computed by FaceResolutionStep.
     pub const FACE_SIZE: &str = "face_size";
-    /// Eye Aspect Ratio computed by LandmarksStep.
-    pub const EAR: &str = "ear";
+    /// Probability that the eyes are open computed by EyeFilterStep.
+    pub const EYES_OPEN: &str = "eyes_open";
     /// Facial landmarks (68 points) computed by LandmarksStep.
     pub const LANDMARKS: &str = "landmarks";
     /// Head pose (yaw, pitch, roll) computed by HeadPoseStep.
@@ -55,11 +55,11 @@ pub enum StepOutcome {
 /// Values computed by pipeline steps that can be shared with subsequent steps.
 #[derive(Debug, Clone)]
 pub enum ComputedValue {
-    /// A floating-point value (e.g., brightness, EAR).
+    /// A floating-point value (e.g., brightness).
     Float(f32),
     /// An integer value (e.g., face size in pixels).
     Int(i32),
-    /// A boolean value (e.g., eyes_open).
+    /// A boolean value .
     Bool(bool),
     /// A string value.
     String(String),

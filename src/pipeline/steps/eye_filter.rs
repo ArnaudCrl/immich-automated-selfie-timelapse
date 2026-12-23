@@ -1,20 +1,24 @@
-//! Eye aspect ratio (EAR) filter step.
+//! Closed eyes filter step.
 //!
-//! Computes and filters images based on eye openness using the Eye Aspect Ratio
-//! from facial landmarks.
+//! Classifies each eye as open or closed. The eyes are located from the facial landmarks,
+//! which are not precise enough to measure how open the eyes are.
 
 use crate::config::Config;
+use crate::error::Result;
+use crate::models::Classifier;
 use crate::pipeline::{
-    computed_keys, draw_simple_text, ComputedValue, Landmarks, PipelineContext, ProcessingStep,
-    StepOutcome,
+    computed_keys, ComputedValue, Landmarks, PipelineContext, Point, ProcessingStep, StepOutcome,
 };
 use async_trait::async_trait;
-use image::{DynamicImage, Rgb, RgbImage};
+use image::{imageops, DynamicImage, RgbImage};
 
-/// Filters images where eyes appear closed based on Eye Aspect Ratio.
-///
-/// This validator step computes the EAR from landmarks and skips images
-/// where the average EAR is below the configured threshold.
+/// Widths of the areas given to the model, relative to the width of the eye.
+/// The model is sensitive to the exact framing, so its results are averaged.
+const EYE_WIDTH_RATIOS: [f32; 4] = [1.0, 1.1, 1.2, 1.3];
+/// Aspect ratio of the images expected by the model (40x24).
+const EYE_ASPECT: f32 = 40.0 / 24.0;
+
+/// Filters images where the eyes appear closed.
 ///
 /// Must run after LandmarksStep.
 pub struct EyeFilterStep;
@@ -30,192 +34,132 @@ impl ProcessingStep for EyeFilterStep {
     }
 
     async fn execute(&self, mut ctx: PipelineContext, config: &Config) -> StepOutcome {
-        // Get landmarks from computed values (set by LandmarksStep)
+        let image = match ctx.require_image("closed eyes detection") {
+            Ok(img) => img,
+            Err(e) => return StepOutcome::Error { ctx, error: e },
+        };
         let landmarks = match ctx
             .get_computed(computed_keys::LANDMARKS)
             .and_then(|v| v.as_landmarks())
         {
             Some(lm) => lm,
             None => {
-                // No landmarks available - landmarks step must have been skipped
                 tracing::warn!("Landmarks not available for eye filter, skipping check");
                 return StepOutcome::Continue(ctx);
             }
         };
+        let model = match Classifier::open_eye() {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!("Eye model not available, skipping check: {}", e);
+                return StepOutcome::Continue(ctx);
+            }
+        };
 
-        // Compute EAR from landmarks
-        let ear = landmarks.eye_aspect_ratio();
-        let avg_ear = (ear.left + ear.right) / 2.0;
+        let probabilities: Result<Vec<f32>> = EYE_WIDTH_RATIOS
+            .iter()
+            .flat_map(|ratio| eye_images(&ctx, image, landmarks, *ratio))
+            .map(|eye| model.probability(&eye))
+            .collect();
+        let open = match probabilities {
+            Ok(p) => p.iter().sum::<f32>() / p.len() as f32,
+            Err(e) => {
+                return StepOutcome::Error {
+                    ctx,
+                    error: e.to_string(),
+                }
+            }
+        };
+        ctx.set_computed(computed_keys::EYES_OPEN, ComputedValue::Float(open));
 
-        // Store EAR for potential use by other steps or debug visualization
-        ctx.set_computed(computed_keys::EAR, ComputedValue::Float(avg_ear));
-
-        let min_ear = config.processing.eye_filter.min_ear;
-
-        if avg_ear < min_ear {
+        let min_open = config.processing.eye_filter.min_open_probability;
+        if open < min_open {
             return StepOutcome::Skip {
                 ctx,
                 reason: "eyes_closed".to_string(),
-                detail: Some(format!("EAR {:.3} below threshold {:.3}", avg_ear, min_ear)),
+                detail: Some(format!(
+                    "open probability {:.2} below threshold {:.2}",
+                    open, min_open
+                )),
             };
         }
-
-        tracing::trace!("Eye filter passed: EAR {:.3} >= {:.3}", avg_ear, min_ear);
 
         StepOutcome::Continue(ctx)
     }
 
-    fn debug_visualize(&self, ctx: &PipelineContext, config: &Config) -> Option<DynamicImage> {
-        // Get landmarks for eye visualization
-        let landmarks: &Landmarks = ctx
+    /// Both eyes side by side, in the largest area seen by the model.
+    fn debug_visualize(&self, ctx: &PipelineContext, _config: &Config) -> Option<DynamicImage> {
+        const WIDTH: u32 = 240;
+        const HEIGHT: u32 = 144;
+
+        let landmarks = ctx
             .get_computed(computed_keys::LANDMARKS)
             .and_then(|v| v.as_landmarks())?;
-
-        // Get EAR values (computed during execute)
-        let ear = landmarks.eye_aspect_ratio();
-        let avg_ear = ctx
-            .get_computed(computed_keys::EAR)
-            .and_then(|v| v.as_float())
-            .unwrap_or_else(|| (ear.left + ear.right) / 2.0);
-
-        // Get the current image to draw on
-        let image = ctx.image.as_ref()?;
-        let rgb = image.to_rgb8();
-        let (img_w, img_h) = (rgb.width(), rgb.height());
-
-        // Compute eye centers and bounding box for cropping
-        let left_eye = landmarks.left_eye_center();
-        let right_eye = landmarks.right_eye_center();
-        let eye_dist =
-            ((right_eye.x - left_eye.x).powi(2) + (right_eye.y - left_eye.y).powi(2)).sqrt();
-        let padding = eye_dist * 0.8;
-        let center_x = (left_eye.x + right_eye.x) / 2.0;
-        let center_y = (left_eye.y + right_eye.y) / 2.0;
-
-        let crop_x = (center_x - eye_dist / 2.0 - padding).max(0.0) as u32;
-        let crop_y = (center_y - padding).max(0.0) as u32;
-        let crop_w = ((eye_dist + padding * 2.0) as u32).min(img_w.saturating_sub(crop_x));
-        let crop_h = ((padding * 2.0) as u32).min(img_h.saturating_sub(crop_y));
-
-        if crop_w == 0 || crop_h == 0 {
-            return Some(DynamicImage::ImageRgb8(rgb));
+        let mut output = RgbImage::new(WIDTH * 2, HEIGHT);
+        for (i, eye) in eye_images(ctx, ctx.image.as_ref()?, landmarks, EYE_WIDTH_RATIOS[3])
+            .iter()
+            .enumerate()
+        {
+            let eye = eye.resize_exact(WIDTH, HEIGHT, imageops::FilterType::Triangle);
+            imageops::replace(&mut output, &eye.to_rgb8(), i as i64 * i64::from(WIDTH), 0);
         }
-
-        // Crop first, then scale up
-        let cropped = DynamicImage::ImageRgb8(rgb).crop_imm(crop_x, crop_y, crop_w, crop_h);
-
-        let scale = img_w as f64 / crop_w as f64;
-        let scaled_w = img_w;
-        let scaled_h = (crop_h as f64 * scale) as u32;
-        let mut zoomed = cropped
-            .resize_exact(scaled_w, scaled_h, image::imageops::FilterType::Lanczos3)
-            .to_rgb8();
-
-        // Draw landmarks on the zoomed image (coordinates transformed to zoomed space)
-        let points = landmarks.points();
-
-        let min_ear = config.processing.eye_filter.min_ear;
-        let left_color = if ear.left >= min_ear {
-            Rgb([0, 255, 0])
-        } else {
-            Rgb([255, 0, 0])
-        };
-        let right_color = if ear.right >= min_ear {
-            Rgb([0, 255, 0])
-        } else {
-            Rgb([255, 0, 0])
-        };
-
-        // Left eye landmarks (points 36-41)
-        for point in points.iter().skip(36).take(6) {
-            let x = ((point.x as f64 - crop_x as f64) * scale) as u32;
-            let y = ((point.y as f64 - crop_y as f64) * scale) as u32;
-            draw_cross(&mut zoomed, x, y, left_color);
-        }
-
-        // Right eye landmarks (points 42-47)
-        for point in points.iter().skip(42).take(6) {
-            let x = ((point.x as f64 - crop_x as f64) * scale) as u32;
-            let y = ((point.y as f64 - crop_y as f64) * scale) as u32;
-            draw_cross(&mut zoomed, x, y, right_color);
-        }
-
-        // Eye centers
-        let lx = ((left_eye.x as f64 - crop_x as f64) * scale) as u32;
-        let ly = ((left_eye.y as f64 - crop_y as f64) * scale) as u32;
-        let rx = ((right_eye.x as f64 - crop_x as f64) * scale) as u32;
-        let ry = ((right_eye.y as f64 - crop_y as f64) * scale) as u32;
-        draw_marker(&mut zoomed, lx, ly, Rgb([0, 255, 255]));
-        draw_marker(&mut zoomed, rx, ry, Rgb([0, 255, 255]));
-
-        // Draw info bar at bottom
-        let bar_height = 20u32;
-        let total_h = scaled_h + bar_height;
-        let mut final_img = RgbImage::new(scaled_w, total_h);
-
-        // Copy zoomed image
-        for y in 0..scaled_h {
-            for x in 0..scaled_w {
-                final_img.put_pixel(x, y, *zoomed.get_pixel(x, y));
-            }
-        }
-
-        // Draw black bar
-        for y in scaled_h..total_h {
-            for x in 0..scaled_w {
-                final_img.put_pixel(x, y, Rgb([0, 0, 0]));
-            }
-        }
-
-        // Draw EAR values
-        let text = format!(
-            "Left:{:.2} Right:{:.2} Average:{:.2}",
-            ear.left, ear.right, avg_ear
-        );
-        draw_simple_text(&mut final_img, 5, scaled_h + 6, &text, Rgb([255, 255, 255]));
-
-        Some(DynamicImage::ImageRgb8(final_img))
+        Some(DynamicImage::ImageRgb8(output))
     }
 }
 
-/// Draw a small cross at the given position.
-fn draw_cross(img: &mut RgbImage, x: u32, y: u32, color: Rgb<u8>) {
-    let (width, height) = (img.width(), img.height());
-    let size: i32 = 2;
-
-    // Check base coordinates are in bounds
-    if x >= width || y >= height {
-        return;
-    }
-
-    for dx in 0..=size * 2 {
-        let px = (x as i32 + dx - size) as u32;
-        if px < width && y < height {
-            img.put_pixel(px, y, color);
+/// Crop the area around each eye.
+///
+/// Uses the original image when available, since eyes are small in the resized crop.
+fn eye_images(
+    ctx: &PipelineContext,
+    image: &DynamicImage,
+    landmarks: &Landmarks,
+    width_ratio: f32,
+) -> [DynamicImage; 2] {
+    landmarks.eyes().map(|eye| match &ctx.source {
+        Some((source, region)) => {
+            let eye: Vec<Point> = eye
+                .iter()
+                .map(|point| region.to_source(*point, image.width()))
+                .collect();
+            crop_eye(source, &eye, width_ratio)
         }
-    }
-    for dy in 0..=size * 2 {
-        let py = (y as i32 + dy - size) as u32;
-        if x < width && py < height {
-            img.put_pixel(x, py, color);
-        }
-    }
+        None => crop_eye(image, eye, width_ratio),
+    })
 }
 
-/// Draw a marker (small filled square) at the given position.
-fn draw_marker(img: &mut RgbImage, x: u32, y: u32, color: Rgb<u8>) {
-    let (width, height) = (img.width(), img.height());
-    let size: i32 = 3;
+fn crop_eye(image: &DynamicImage, eye: &[Point], width_ratio: f32) -> DynamicImage {
+    let (x, y, width, height) = eye_area(eye, width_ratio);
+    // crop_imm limits the area to the image, but the size must not be 0
+    image.crop_imm(
+        x.min(image.width().saturating_sub(1)),
+        y.min(image.height().saturating_sub(1)),
+        width,
+        height,
+    )
+}
 
-    for dy in 0..=size * 2 {
-        for dx in 0..=size * 2 {
-            let px = (x as i32 + dx - size) as u32;
-            let py = (y as i32 + dy - size) as u32;
-            if px < width && py < height {
-                img.put_pixel(px, py, color);
-            }
-        }
-    }
+/// Area (x, y, width, height) centered on an eye.
+fn eye_area(points: &[Point], width_ratio: f32) -> (u32, u32, u32, u32) {
+    let range = |values: &dyn Fn(&Point) -> f32| {
+        points
+            .iter()
+            .map(values)
+            .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)))
+    };
+    let (left, right) = range(&|p| p.x);
+    let (top, bottom) = range(&|p| p.y);
+
+    let width = (right - left) * width_ratio;
+    let height = width / EYE_ASPECT;
+    let x = (left + right - width) / 2.0;
+    let y = (top + bottom - height) / 2.0;
+    (
+        x.max(0.0).round() as u32,
+        y.max(0.0).round() as u32,
+        (width.round() as u32).max(1),
+        (height.round() as u32).max(1),
+    )
 }
 
 #[cfg(test)]
@@ -238,7 +182,7 @@ mod tests {
     #[tokio::test]
     async fn test_no_landmarks_continues() {
         let step = EyeFilterStep;
-        let ctx = make_test_ctx(); // No landmarks set
+        let ctx = make_test_ctx().with_image(DynamicImage::new_rgb8(100, 100)); // No landmarks set
         let mut config = Config::default();
         config.processing.eye_filter.enabled = true;
 
@@ -248,7 +192,20 @@ mod tests {
         }
     }
 
-    // Note: Tests for EAR filtering would require creating mock Landmarks objects,
-    // which is complex due to the dlib integration. The filtering logic is tested
-    // through integration tests instead.
+    #[test]
+    fn test_eye_area_is_centered_on_eye() {
+        let points = [
+            Point::new(100.0, 50.0),
+            Point::new(150.0, 40.0),
+            Point::new(200.0, 60.0),
+        ];
+        assert_eq!(eye_area(&points, 1.3), (85, 11, 130, 78));
+    }
+
+    #[test]
+    fn test_crop_eye_outside_of_image() {
+        let image = DynamicImage::new_rgb8(100, 100);
+        let eye = crop_eye(&image, &[Point::new(500.0, -20.0); 6], 1.3);
+        assert_eq!((eye.width(), eye.height()), (1, 1));
+    }
 }

@@ -1,14 +1,9 @@
 <script>
   /**
-   * Minimalist eye graphic that opens/closes based on Eye Aspect Ratio (EAR)
+   * Minimalist eye graphic that opens/closes based on a value from 0 (closed) to 1 (open)
    * Uses simple white lines on transparent background
-   * EAR typically ranges from ~0.1 (closed) to ~0.4 (fully open)
    */
-  let { ear = 0.2 } = $props();
-
-  // Normalize EAR to a 0-1 range for animation
-  // 0.1 = fully closed (0), 0.4 = fully open (1)
-  const normalizedOpenness = $derived(Math.max(0, Math.min(1, (ear - 0.1) / 0.3)));
+  let { openness = 0.5 } = $props();
 
   // Eye dimensions
   const centerX = 50;
@@ -18,7 +13,7 @@
   const minEyeHeight = 2;
 
   // Calculate eye height based on openness
-  const eyeHeight = $derived(minEyeHeight + normalizedOpenness * (maxEyeHeight - minEyeHeight));
+  const eyeHeight = $derived(minEyeHeight + openness * (maxEyeHeight - minEyeHeight));
   const pupilRadius = 2;
 
   // Create almond-shaped eye outline using a path

@@ -350,23 +350,26 @@ impl SunglassesConfig {
 
 /// Eye filter configuration for blink detection.
 ///
-/// Uses Eye Aspect Ratio (EAR) computed from facial landmarks to detect
-/// closed eyes.
+/// Uses the OCEC ONNX model on each eye, located from the facial landmarks.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EyeFilterConfig {
     /// Whether eye filtering is enabled.
     pub enabled: bool,
 
-    /// Minimum Eye Aspect Ratio (EAR) threshold.
-    /// Eyes with EAR below this are considered closed.
-    pub min_ear: f32,
+    /// Minimum probability that the eyes are open (0.0-1.0), averaged over both eyes.
+    #[serde(default = "default_min_open_probability")]
+    pub min_open_probability: f32,
+}
+
+fn default_min_open_probability() -> f32 {
+    0.4
 }
 
 impl Default for EyeFilterConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            min_ear: 0.12,
+            min_open_probability: default_min_open_probability(),
         }
     }
 }
@@ -374,9 +377,9 @@ impl Default for EyeFilterConfig {
 impl EyeFilterConfig {
     /// Validate the configuration values.
     pub fn validate(&self) -> Result<()> {
-        if self.enabled && !(0.0..=0.5).contains(&self.min_ear) {
+        if self.enabled && !(0.0..=1.0).contains(&self.min_open_probability) {
             return Err(Error::Config(
-                "Eye filter min_ear must be between 0.0 and 0.5".to_string(),
+                "Eye filter min_open_probability must be between 0.0 and 1.0".to_string(),
             ));
         }
         Ok(())

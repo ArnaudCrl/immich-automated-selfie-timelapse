@@ -107,7 +107,7 @@ impl Pipeline {
     /// 6. SunglassesStep - Filter photos with sunglasses (if enabled)
     /// 7. BlurStep - Filter blurry images using gradient magnitude (if enabled)
     /// 8. LandmarksStep - Detect 68 facial landmarks (always)
-    /// 9. EyeFilterStep - Filter closed eyes by EAR (if enabled)
+    /// 9. EyeFilterStep - Filter closed eyes (if enabled)
     /// 10. AlignmentStep - Align face based on eye positions and resize to final output (always)
     /// 11. TimestampStep - Overlay date on image (if enabled)
     pub fn with_steps_from_config(config: &Config) -> Self {

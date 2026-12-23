@@ -3,13 +3,13 @@
 //! This module provides wrappers for machine learning models used in the
 //! face processing pipeline.
 
+pub mod classifier;
 pub mod dlib_landmarks;
 pub mod dmhead;
-pub mod sunglasses;
 
+pub use classifier::Classifier;
 pub use dlib_landmarks::DlibLandmarks;
 pub use dmhead::DMHeadModel;
-pub use sunglasses::SunglassesModel;
 
 use crate::error::{Error, Result};
 use ort::session::{builder::GraphOptimizationLevel, Session};

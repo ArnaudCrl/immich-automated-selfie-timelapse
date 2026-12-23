@@ -6,8 +6,6 @@ use super::traits::{computed_keys, PipelineContext};
 const HALF_SHARPNESS: f32 = 300.0;
 /// Combined yaw and pitch, in degrees, for which the pose score reaches 0.
 const MAX_POSE_ANGLE: f32 = 60.0;
-/// Eye aspect ratio of wide open eyes.
-const OPEN_EYES_RATIO: f32 = 0.3;
 
 /// Score a processed photo between 0 and 1, from the values computed by the pipeline.
 ///
@@ -22,13 +20,7 @@ pub fn quality_score(ctx: &PipelineContext) -> f32 {
         .get_computed(computed_keys::HEAD_POSE)
         .and_then(|v| v.as_head_pose())
         .map(|p| 1.0 - (p.yaw.abs() + p.pitch.abs()) / MAX_POSE_ANGLE);
-    let eyes = ctx
-        .get_computed(computed_keys::LANDMARKS)
-        .and_then(|v| v.as_landmarks())
-        .map(|l| {
-            let ear = l.eye_aspect_ratio();
-            ear.left.min(ear.right) / OPEN_EYES_RATIO
-        });
+    let eyes = float(computed_keys::EYES_OPEN);
     // A scale above 1 means that the face had to be enlarged
     let resolution = float(computed_keys::CROP_SCALE).map(|scale| 1.0 / scale);
 

@@ -136,8 +136,8 @@ pub struct BrightnessConfig {
 impl Default for BrightnessConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            min_brightness: 0.1,
+            enabled: true,
+            min_brightness: 0.15,
             max_brightness: 0.9,
         }
     }

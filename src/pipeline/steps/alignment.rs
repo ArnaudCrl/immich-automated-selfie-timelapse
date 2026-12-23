@@ -6,7 +6,7 @@
 //! Uses a single affine transformation matrix that combines rotation, scaling,
 //! and translation to align eyes at the desired positions in one operation.
 
-use crate::config::Config;
+use crate::config::{Config, CropConfig};
 use crate::pipeline::{
     computed_keys, ComputedValue, PipelineContext, Point, ProcessingStep, StepOutcome, Thumbnail,
 };
@@ -16,6 +16,9 @@ use std::borrow::Cow;
 
 /// Upper bound on the samples averaged per output pixel, along each axis.
 const MAX_SAMPLES_PER_AXIS: u32 = 8;
+
+/// Maximum part of the head that can be outside of the photo, with the default crop settings.
+const MAX_MISSING_HEAD: f32 = 0.04;
 
 /// Aligns faces based on eye positions.
 ///
@@ -91,6 +94,24 @@ impl ProcessingStep for AlignmentStep {
             None => (image, left_eye, right_eye),
         };
 
+        // The missing parts of the image are filled by stretching its edges, which must not
+        // replace a part of the head
+        if config.processing.crop.enabled {
+            let missing = missing_head_part(left_eye, right_eye, image.width(), image.height());
+            tracing::debug!("Asset {} head outside: {:.3}", ctx.asset_id, missing);
+            if missing > max_missing_head(config.processing.crop.max_padding_percent) {
+                ctx.image = Some(image);
+                return StepOutcome::Skip {
+                    ctx,
+                    reason: "head_cut".to_string(),
+                    detail: Some(format!(
+                        "{:.0}% of the head is outside of the photo",
+                        missing * 100.0
+                    )),
+                };
+            }
+        }
+
         // Calculate the transformation matrix
         let transform = calculate_eye_alignment_transform(
             left_eye,
@@ -111,6 +132,40 @@ impl ProcessingStep for AlignmentStep {
 
         StepOutcome::Continue(ctx)
     }
+}
+
+/// Maximum part of the head that can be outside of the photo.
+///
+/// Raising the padding limit above its default raises this one too, up to accepting
+/// everything at 100%.
+fn max_missing_head(max_padding_percent: f32) -> f32 {
+    let default = CropConfig::default().max_padding_percent;
+    let raised = ((max_padding_percent - default) / (100.0 - default)).clamp(0.0, 1.0);
+    MAX_MISSING_HEAD + (1.0 - MAX_MISSING_HEAD) * raised
+}
+
+/// Part of the head that is outside of an image, between 0 and 1.
+///
+/// The head is approximated from the eyes: it spans 0.9 times their distance on each side,
+/// 1.6 times above and 1.7 times below.
+fn missing_head_part(left_eye: Point, right_eye: Point, width: u32, height: u32) -> f32 {
+    const STEPS: i32 = 40;
+    let (dx, dy) = (right_eye.x - left_eye.x, right_eye.y - left_eye.y);
+    let center_x = (left_eye.x + right_eye.x) / 2.0;
+    let center_y = (left_eye.y + right_eye.y) / 2.0;
+
+    let mut outside = 0;
+    for i in 0..STEPS {
+        for j in 0..STEPS {
+            let along = -0.9 + 1.8 * (i as f32 + 0.5) / STEPS as f32;
+            let down = -1.6 + 3.3 * (j as f32 + 0.5) / STEPS as f32;
+            let x = center_x + along * dx - down * dy;
+            let y = center_y + along * dy + down * dx;
+            let inside = x >= 0.0 && y >= 0.0 && x < width as f32 && y < height as f32;
+            outside += i32::from(!inside);
+        }
+    }
+    outside as f32 / (STEPS * STEPS) as f32
 }
 
 /// 2x3 affine transformation matrix.
@@ -409,6 +464,25 @@ mod tests {
         DynamicImage::ImageRgb8(RgbImage::from_fn(size, size, |x, y| {
             Rgb([(x * 2) as u8, (y * 2) as u8, 100])
         }))
+    }
+
+    #[test]
+    fn test_max_missing_head_follows_padding_limit() {
+        assert_eq!(max_missing_head(10.0), MAX_MISSING_HEAD);
+        assert_eq!(max_missing_head(30.0), MAX_MISSING_HEAD);
+        assert!(max_missing_head(50.0) > 0.2);
+        assert_eq!(max_missing_head(100.0), 1.0);
+    }
+
+    #[test]
+    fn test_missing_head_part() {
+        let missing = |x: f32, y: f32| {
+            missing_head_part(Point::new(x - 10.0, y), Point::new(x + 10.0, y), 200, 200)
+        };
+        assert_eq!(missing(100.0, 100.0), 0.0);
+        // The image starts at the eyes: 1.6 out of 3.3 is missing
+        assert!((missing(100.0, 0.0) - 1.6 / 3.3).abs() < 0.03);
+        assert!((missing(0.0, 100.0) - 0.5).abs() < 0.03);
     }
 
     #[test]

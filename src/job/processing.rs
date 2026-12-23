@@ -71,6 +71,21 @@ fn asset_timestamp(asset: &Asset) -> String {
         .clone()
 }
 
+/// Whether a date was written by a device or a program in place of an unknown date.
+///
+/// These are the starting points of common ways to count time.
+fn is_placeholder_date(timestamp: &str) -> bool {
+    let date = timestamp.get(..10).unwrap_or_default();
+    [
+        "0001-01-01",
+        "1900-01-01",
+        "1904-01-01",
+        "1969-12-31",
+        "1970-01-01",
+    ]
+    .contains(&date)
+}
+
 /// Process a single asset using the pipeline.
 ///
 /// This function handles:
@@ -91,6 +106,13 @@ pub async fn process_single_asset(
     let asset_id = &asset.id;
 
     let timestamp = asset_timestamp(asset);
+    if is_placeholder_date(&timestamp) {
+        skip_stats.increment("unknown_date");
+        return AssetProcessResult::Skipped {
+            asset_id: asset_id.clone(),
+            reason: "unknown_date".to_string(),
+        };
+    }
 
     // Create pipeline context
     let mut ctx = PipelineContext::new(asset_id.clone(), timestamp.clone(), face_data.clone());
@@ -208,6 +230,13 @@ pub async fn process_single_asset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_placeholder_dates() {
+        assert!(is_placeholder_date("1900-01-01T00:00:00.000Z"));
+        assert!(!is_placeholder_date("1950-06-15T00:00:00.000Z"));
+        assert!(!is_placeholder_date("id"));
+    }
 
     #[test]
     fn test_asset_timestamp_prefers_local_time() {

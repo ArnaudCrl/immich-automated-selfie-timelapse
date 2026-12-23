@@ -95,6 +95,8 @@ impl ProcessingStep for BrightnessStep {
 
         let brightness = Self::calculate_brightness_in_region(image, x1, y1, x2, y2);
 
+        tracing::debug!("Asset {} brightness: {:.3}", ctx.asset_id, brightness);
+
         // Store computed brightness for potential use by other steps
         ctx.set_computed(computed_keys::BRIGHTNESS, ComputedValue::Float(brightness));
 

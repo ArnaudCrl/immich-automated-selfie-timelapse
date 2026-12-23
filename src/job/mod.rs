@@ -317,12 +317,8 @@ async fn run_job_inner(
         }
     }
 
-    // Check if we were cancelled
-    if cancel_token.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-
-    // Now that all photos are measured, choose the best ones
+    // Now that all photos are measured, choose the best ones. Also done after a cancellation,
+    // since a video can still be made from the photos that were processed.
     let mut candidates: Vec<_> = results
         .iter()
         .filter_map(|result| match result {
@@ -330,7 +326,7 @@ async fn run_job_inner(
             _ => None,
         })
         .collect();
-    score_photos(&mut candidates);
+    score_photos(&mut candidates, &config.processing);
     let rejected = reject_extra_photos(
         candidates,
         &config.processing.quality,
@@ -350,6 +346,11 @@ async fn run_job_inner(
             _ => {}
         }
         skip_stats.reject_kept(rejected.reason);
+    }
+
+    // Check if we were cancelled
+    if cancel_token.is_cancelled() {
+        return Err(Error::Cancelled);
     }
 
     // Get final skip statistics from atomic counters

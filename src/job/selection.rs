@@ -3,7 +3,7 @@
 //! Runs once all photos are processed, so the choice does not depend on
 //! the order in which the workers finish.
 
-use crate::config::{BurstConfig, QualityConfig, TimeIntervalConfig, TimeRange};
+use crate::config::{BurstConfig, ProcessingConfig, QualityConfig, TimeIntervalConfig, TimeRange};
 use crate::pipeline::{QualityMetrics, Thumbnail};
 use chrono::{DateTime, NaiveDate};
 use std::cmp::Ordering;
@@ -39,7 +39,7 @@ const MIN_PHOTOS_FOR_PITCH: usize = 10;
 ///
 /// The pitch is compared to the usual one of the person, which depends on the shape
 /// of the face and is often a few degrees away from 0.
-pub fn score_photos(candidates: &mut [Candidate]) {
+pub fn score_photos(candidates: &mut [Candidate], limits: &ProcessingConfig) {
     let mut pitches: Vec<f32> = candidates
         .iter()
         .filter_map(|c| c.metrics.pose.map(|(_, pitch)| pitch))
@@ -51,15 +51,15 @@ pub fn score_photos(candidates: &mut [Candidate]) {
         0.0
     };
     for candidate in candidates {
-        candidate.quality = candidate.metrics.score(neutral_pitch);
+        candidate.quality = candidate.metrics.score(neutral_pitch, limits);
     }
 }
 
 /// Choose which photos to leave out.
 ///
 /// Copies of the same photo are removed first. Bursts are then reduced to a single photo,
-/// photos with a low quality are removed, and the limit per day/week/month
-/// applies to the remaining ones. Favorites come first, then the highest quality.
+/// the limit per day/week/month applies, and photos with a low quality are removed from
+/// the remaining ones. Favorites come first, then the highest quality.
 pub fn reject_extra_photos(
     mut candidates: Vec<Candidate>,
     quality: &QualityConfig,
@@ -67,7 +67,14 @@ pub fn reject_extra_photos(
     interval: &TimeIntervalConfig,
 ) -> Vec<Rejected> {
     let mut rejected = Vec::new();
-    candidates.sort_by(|a, b| (&a.timestamp, &a.asset_id).cmp(&(&b.timestamp, &b.asset_id)));
+    // The sharpest photo comes first among those with the same date, to keep the best copy
+    let sharpness = |c: &Candidate| c.metrics.sharpness.unwrap_or(0.0);
+    candidates.sort_by(|a, b| {
+        a.timestamp
+            .cmp(&b.timestamp)
+            .then(sharpness(b).total_cmp(&sharpness(a)))
+            .then_with(|| a.asset_id.cmp(&b.asset_id))
+    });
 
     candidates = remove_copies(candidates, &mut rejected);
 
@@ -75,10 +82,6 @@ pub fn reject_extra_photos(
         let window_ms = i64::from(burst.window_secs) * 1000;
         let groups = group_bursts(candidates, window_ms);
         candidates = keep_best(groups, 1, "burst", &mut rejected);
-    }
-
-    if quality.enabled {
-        candidates = remove_low_quality(candidates, quality, &mut rejected);
     }
 
     if interval.enabled {
@@ -90,7 +93,7 @@ pub fn reject_extra_photos(
                 .push(candidate);
         }
         let max_photos = interval.max_photos as usize;
-        keep_best(
+        candidates = keep_best(
             buckets.into_values(),
             max_photos,
             "time_interval",
@@ -98,12 +101,18 @@ pub fn reject_extra_photos(
         );
     }
 
+    // Last, so that the photos kept for each year are not removed by the other limits
+    if quality.enabled {
+        remove_low_quality(candidates, quality, &mut rejected);
+    }
+
     rejected
 }
 
 /// Keep a single version of each photo and move the others to `rejected`.
+/// It gets the highest quality of all versions, so that a bad copy does not remove a good photo.
 ///
-/// Expects photos sorted by time. The oldest version is kept, since copies often get the
+/// The first version is kept. Expects photos sorted by time: the oldest one is the best, since copies often get the
 /// date they were shared or saved instead of the date the photo was taken.
 fn remove_copies(candidates: Vec<Candidate>, rejected: &mut Vec<Rejected>) -> Vec<Candidate> {
     let mut kept: Vec<Candidate> = Vec::new();
@@ -117,6 +126,7 @@ fn remove_copies(candidates: Vec<Candidate>, rejected: &mut Vec<Rejected>) -> Ve
         match original {
             Some(original) => {
                 original.favorite |= candidate.favorite;
+                original.quality = original.quality.max(candidate.quality);
                 rejected.push(Rejected {
                     candidate,
                     reason: "duplicate",
@@ -134,23 +144,20 @@ fn remove_low_quality(
     candidates: Vec<Candidate>,
     config: &QualityConfig,
     rejected: &mut Vec<Rejected>,
-) -> Vec<Candidate> {
+) {
     let mut years: HashMap<String, Vec<Candidate>> = HashMap::new();
     for candidate in candidates {
         let year = candidate.timestamp.get(..4).unwrap_or_default().to_string();
         years.entry(year).or_default().push(candidate);
     }
 
-    let mut kept = Vec::new();
     for mut year in years.into_values() {
         year.sort_by(best_first);
         for (rank, candidate) in year.into_iter().enumerate() {
-            if candidate.favorite
+            let keep = candidate.favorite
                 || candidate.quality >= config.min_score
-                || rank < config.min_per_year as usize
-            {
-                kept.push(candidate);
-            } else {
+                || rank < config.min_per_year as usize;
+            if !keep {
                 rejected.push(Rejected {
                     candidate,
                     reason: "low_quality",
@@ -158,7 +165,6 @@ fn remove_low_quality(
             }
         }
     }
-    kept
 }
 
 /// Keep the `max` best photos of each group and move the others to `rejected`.
@@ -378,6 +384,57 @@ mod tests {
     }
 
     #[test]
+    fn test_daily_limit_does_not_reduce_the_photos_kept_each_year() {
+        // The best photos of the year are from the same day
+        let photos = vec![
+            photo("a", "2004-01-01T12:00:00.000Z", 0.4),
+            photo("b", "2004-01-01T13:00:00.000Z", 0.3),
+            photo("c", "2004-02-01T12:00:00.000Z", 0.2),
+            photo("d", "2004-03-01T12:00:00.000Z", 0.1),
+        ];
+        let rejected =
+            reject_extra_photos(photos, &quality(true), &burst(false), &interval(true, 1));
+        assert_eq!(
+            rejected_ids(&rejected),
+            [("b", "time_interval"), ("d", "low_quality")]
+        );
+    }
+
+    #[test]
+    fn test_sharpest_copy_is_kept_when_dates_are_equal() {
+        let mut photos = vec![
+            photo("a", "2024-01-01T12:00:00.000Z", 0.5),
+            photo("b", "2024-01-01T12:00:00.000Z", 0.5),
+        ];
+        for (photo, sharpness) in photos.iter_mut().zip([100.0, 400.0]) {
+            photo.metrics.sharpness = Some(sharpness);
+            let image = image::GrayImage::from_fn(64, 64, |x, y| image::Luma([(x * 3 + y) as u8]));
+            photo.thumbnail = Some(Thumbnail::new(&image.into()));
+        }
+        let rejected =
+            reject_extra_photos(photos, &quality(false), &burst(false), &interval(false, 1));
+        assert_eq!(rejected_ids(&rejected), [("a", "duplicate")]);
+    }
+
+    #[test]
+    fn test_oldest_copy_gets_the_quality_of_the_best_one() {
+        let mut photos = vec![
+            photo("old", "2024-01-01T12:00:00.000Z", 0.3),
+            photo("sharp", "2024-01-02T12:00:00.000Z", 0.7),
+        ];
+        for photo in &mut photos {
+            let image = image::GrayImage::from_fn(64, 64, |x, y| image::Luma([(x * 3 + y) as u8]));
+            photo.thumbnail = Some(Thumbnail::new(&image.into()));
+        }
+        let config = QualityConfig {
+            min_per_year: 0,
+            ..quality(true)
+        };
+        let rejected = reject_extra_photos(photos, &config, &burst(false), &interval(false, 1));
+        assert_eq!(rejected_ids(&rejected), [("sharp", "duplicate")]);
+    }
+
+    #[test]
     fn test_score_uses_the_usual_pitch() {
         let mut photos: Vec<Candidate> = (0..10)
             .map(|i| {
@@ -386,12 +443,12 @@ mod tests {
                 photo
             })
             .collect();
-        score_photos(&mut photos);
+        score_photos(&mut photos, &ProcessingConfig::default());
         assert!((photos[1].quality - 1.0).abs() < 1e-6);
         assert!((photos[0].quality - 0.5).abs() < 1e-6);
 
         // Not enough photos to know the usual pitch
-        score_photos(&mut photos[..5]);
+        score_photos(&mut photos[..5], &ProcessingConfig::default());
         assert!(photos[1].quality < photos[0].quality);
     }
 

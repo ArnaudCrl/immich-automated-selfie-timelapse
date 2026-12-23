@@ -35,6 +35,8 @@ pub mod computed_keys {
     /// Scale factor applied when resizing the crop to output_size (output_size / crop_size).
     /// Values > 1 mean the crop was upscaled; values < 1 mean it was downscaled.
     pub const CROP_SCALE: &str = "crop_scale";
+    /// Tiny version of the aligned photo computed by AlignmentStep.
+    pub const THUMBNAIL: &str = "thumbnail";
 }
 
 /// Outcome of a pipeline step execution.
@@ -71,6 +73,8 @@ pub enum ComputedValue {
     FaceRect(BoundingBox),
     /// Per-edge padding fractions from crop step.
     PaddingEdges(super::PaddingEdges),
+    /// Tiny version of the photo.
+    Thumbnail(super::Thumbnail),
 }
 
 impl ComputedValue {
@@ -134,6 +138,14 @@ impl ComputedValue {
     pub fn as_padding_edges(&self) -> Option<&super::PaddingEdges> {
         match self {
             ComputedValue::PaddingEdges(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Get as Thumbnail if this is a Thumbnail variant.
+    pub fn as_thumbnail(&self) -> Option<&super::Thumbnail> {
+        match self {
+            ComputedValue::Thumbnail(v) => Some(v),
             _ => None,
         }
     }

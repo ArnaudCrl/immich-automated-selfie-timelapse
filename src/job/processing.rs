@@ -136,6 +136,7 @@ pub async fn process_single_asset(
             asset_id,
             timestamp,
             quality,
+            thumbnail,
             ..
         } => {
             // Sanitize timestamp for filename
@@ -192,6 +193,7 @@ pub async fn process_single_asset(
                 path: output_path,
                 favorite: asset.is_favorite,
                 quality,
+                thumbnail,
             })
         }
         PipelineResult::Skipped {

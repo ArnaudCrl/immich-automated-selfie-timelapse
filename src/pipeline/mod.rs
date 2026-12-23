@@ -18,12 +18,14 @@ mod debug_utils;
 mod orientation;
 mod quality;
 pub mod steps;
+mod thumbnail;
 mod traits;
 mod types;
 
 pub use crop_utils::{crop_face_with_intermediate, CropRegion, CropResult, PaddingEdges};
 pub use debug_utils::{draw_simple_text, face_rect_pixels};
 pub use orientation::load_image_with_orientation;
+pub use thumbnail::Thumbnail;
 pub use traits::*;
 pub use types::*;
 
@@ -48,6 +50,8 @@ pub enum PipelineResult {
         timestamp: String,
         /// Quality score between 0 and 1.
         quality: f32,
+        /// Tiny version of the photo, to recognize copies.
+        thumbnail: Option<Thumbnail>,
         /// Debug images if keep_intermediates was enabled.
         debug_images: Vec<(String, DebugImage)>,
     },
@@ -298,6 +302,10 @@ impl Pipeline {
 
         // All steps completed successfully
         let quality = quality::quality_score(&ctx);
+        let thumbnail = ctx
+            .get_computed(computed_keys::THUMBNAIL)
+            .and_then(|v| v.as_thumbnail())
+            .cloned();
         let final_image = match ctx.image {
             Some(img) => img,
             None => {
@@ -321,6 +329,7 @@ impl Pipeline {
             asset_id,
             timestamp,
             quality,
+            thumbnail,
             debug_images,
         }
     }

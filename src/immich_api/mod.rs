@@ -4,6 +4,7 @@ use crate::config::ApiConfig;
 use crate::error::{Error, Result};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::time::Duration;
 use urlencoding::encode as urlencode;
 
@@ -208,9 +209,7 @@ impl ImmichClient {
                 .await
         } else {
             // Multiple albums: fetch per album and merge by asset ID
-            use std::collections::HashSet;
             let mut all_assets: Vec<Asset> = Vec::new();
-            let mut seen_ids: HashSet<String> = HashSet::new();
 
             for album_id in album_ids {
                 let assets = self
@@ -221,12 +220,9 @@ impl ImmichClient {
                         Some(album_id.as_str()),
                     )
                     .await?;
-                for asset in assets {
-                    if seen_ids.insert(asset.id.clone()) {
-                        all_assets.push(asset);
-                    }
-                }
+                all_assets.extend(assets);
             }
+            remove_repeated(&mut all_assets);
 
             tracing::debug!(
                 "Found {} merged assets for person {} across {} albums",
@@ -283,6 +279,9 @@ impl ImmichClient {
                 break;
             }
         }
+
+        // An asset can be on two pages when photos are added during the search
+        remove_repeated(&mut all_assets);
 
         tracing::debug!("Found {} assets for person {}", all_assets.len(), person_id);
         Ok(all_assets)
@@ -470,9 +469,31 @@ impl ImmichClient {
     }
 }
 
+/// Keep a single version of the assets that are present several times.
+fn remove_repeated(assets: &mut Vec<Asset>) {
+    let mut seen_ids = HashSet::new();
+    assets.retain(|asset| seen_ids.insert(asset.id.clone()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_remove_repeated() {
+        let asset = |id: &str| Asset {
+            id: id.to_string(),
+            device_asset_id: None,
+            original_file_name: None,
+            file_created_at: None,
+            local_date_time: None,
+            is_favorite: false,
+        };
+        let mut assets = vec![asset("a"), asset("b"), asset("a")];
+        remove_repeated(&mut assets);
+        let ids: Vec<_> = assets.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
+    }
 
     #[test]
     fn test_sanitize_base_url() {

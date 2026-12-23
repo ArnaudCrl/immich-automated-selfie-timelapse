@@ -257,45 +257,50 @@ async fn run_job_inner(
 
         let task_base = params_base.clone();
 
-        let handle = tokio::spawn(async move {
-            // Check cancellation at start of task
-            if task_cancel_token.is_cancelled() {
+        // The models and image operations are CPU-bound, so they must not run on the threads
+        // that serve the web interface
+        let runtime = tokio::runtime::Handle::current();
+        let handle = tokio::task::spawn_blocking(move || {
+            runtime.block_on(async move {
+                // Check cancellation at start of task
+                if task_cancel_token.is_cancelled() {
+                    drop(permit);
+                    return AssetProcessResult::Cancelled {
+                        asset_id: asset.id.clone(),
+                    };
+                }
+
+                let result = process_single_asset(
+                    &client,
+                    &config,
+                    &asset,
+                    &face_data,
+                    &output_dirs,
+                    &task_cancel_token,
+                    &skip_stats,
+                    &pipeline,
+                )
+                .await;
+
+                // Update progress with current skip stats (only if not cancelled)
+                if !task_cancel_token.is_cancelled() {
+                    let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
+                    let current_skip_stats = skip_stats.snapshot();
+                    state
+                        .update_progress(Progress {
+                            status: JobStatus::Running,
+                            completed: done,
+                            total,
+                            message: Some(format!("Processing images... ({}/{})", done, total)),
+                            skip_stats: current_skip_stats,
+                            ..task_base
+                        })
+                        .await;
+                }
+
                 drop(permit);
-                return AssetProcessResult::Cancelled {
-                    asset_id: asset.id.clone(),
-                };
-            }
-
-            let result = process_single_asset(
-                &client,
-                &config,
-                &asset,
-                &face_data,
-                &output_dirs,
-                &task_cancel_token,
-                &skip_stats,
-                &pipeline,
-            )
-            .await;
-
-            // Update progress with current skip stats (only if not cancelled)
-            if !task_cancel_token.is_cancelled() {
-                let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
-                let current_skip_stats = skip_stats.snapshot();
-                state
-                    .update_progress(Progress {
-                        status: JobStatus::Running,
-                        completed: done,
-                        total,
-                        message: Some(format!("Processing images... ({}/{})", done, total)),
-                        skip_stats: current_skip_stats,
-                        ..task_base
-                    })
-                    .await;
-            }
-
-            drop(permit);
-            result
+                result
+            })
         });
 
         handles.push(handle);
@@ -340,7 +345,10 @@ async fn run_job_inner(
             rejected.candidate.quality,
             rejected.candidate.favorite
         );
-        tokio::fs::remove_file(&rejected.candidate.path).await?;
+        match tokio::fs::remove_file(&rejected.candidate.path).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
         skip_stats.reject_kept(rejected.reason);
     }
 

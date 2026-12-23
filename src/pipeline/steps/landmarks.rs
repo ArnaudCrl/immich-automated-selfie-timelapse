@@ -5,16 +5,23 @@
 use crate::config::Config;
 use crate::models::DlibLandmarks;
 use crate::pipeline::{
-    computed_keys, ComputedValue, Landmarks, PipelineContext, ProcessingStep, StepOutcome,
+    computed_keys, ComputedValue, Landmarks, PipelineContext, Point, ProcessingStep, StepOutcome,
 };
 use async_trait::async_trait;
+use image::Rgb;
+use imageproc::geometric_transformations::{rotate, Interpolation};
 use tokio::task;
+
+/// Head tilt, in degrees, above which the face is straightened before detection.
+/// Dlib expects upright faces and misplaces the eyes on strongly tilted heads.
+const MAX_UPRIGHT_ROLL: f32 = 10.0;
 
 /// Detects facial landmarks using dlib.
 ///
 /// This step:
-/// 1. Uses dlib to detect faces and 68 landmarks
-/// 2. Stores Landmarks in ctx.computed["landmarks"]
+/// 1. Straightens tilted faces, using the head pose when available
+/// 2. Uses dlib to detect 68 landmarks
+/// 3. Stores Landmarks in ctx.computed["landmarks"]
 pub struct LandmarksStep;
 
 #[async_trait]
@@ -49,20 +56,51 @@ impl ProcessingStep for LandmarksStep {
         };
 
         // Convert to RGB for dlib
-        let rgb = image.to_rgb8();
+        let mut rgb = image.to_rgb8();
         let (width, height) = (rgb.width() as usize, rgb.height() as usize);
-        let pixels = rgb.into_raw();
-
         // Get the face rectangle if available
         let face_rect: Option<(i64, i64, i64, i64)> = ctx
             .get_computed(computed_keys::FACE_RECT)
             .and_then(|v| v.as_face_rect())
             .map(|r| (r.x1 as i64, r.y1 as i64, r.x2 as i64, r.y2 as i64));
 
+        // Turn the face upright around its center
+        let center = match face_rect {
+            Some((x1, y1, x2, y2)) => Point::new((x1 + x2) as f32 / 2.0, (y1 + y2) as f32 / 2.0),
+            None => Point::new(width as f32 / 2.0, height as f32 / 2.0),
+        };
+        let straightening = ctx
+            .get_computed(computed_keys::HEAD_POSE)
+            .and_then(|v| v.as_head_pose())
+            .filter(|pose| pose.roll.abs() > MAX_UPRIGHT_ROLL)
+            .map(|pose| -pose.roll.to_radians());
+        if let Some(angle) = straightening {
+            rgb = rotate(
+                &rgb,
+                (center.x, center.y),
+                angle,
+                Interpolation::Bilinear,
+                Rgb([0, 0, 0]),
+            );
+        }
+        let pixels = rgb.into_raw();
+
         // Run dlib operations in a blocking thread to avoid dropping in async context
         let landmarks_result = task::spawn_blocking(move || -> Result<Landmarks, String> {
-            dlib.detect_landmarks(width, height, &pixels, face_rect)
-                .map_err(|e| e.to_string())
+            let landmarks = dlib
+                .detect_landmarks(width, height, &pixels, face_rect)
+                .map_err(|e| e.to_string())?;
+            match straightening {
+                // Back to the coordinates of the original image
+                Some(angle) => Landmarks::new(
+                    landmarks
+                        .points()
+                        .iter()
+                        .map(|point| rotate_point(*point, center, -angle))
+                        .collect(),
+                ),
+                None => Ok(landmarks),
+            }
         })
         .await;
 
@@ -95,6 +133,16 @@ impl ProcessingStep for LandmarksStep {
     }
 }
 
+/// Rotate a point clockwise around a center (angle in radians).
+fn rotate_point(point: Point, center: Point, angle: f32) -> Point {
+    let (sin, cos) = angle.sin_cos();
+    let (dx, dy) = (point.x - center.x, point.y - center.y);
+    Point::new(
+        center.x + dx * cos - dy * sin,
+        center.y + dx * sin + dy * cos,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +172,29 @@ mod tests {
             }
             other => panic!("Expected Error, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_rotate_point_matches_image_rotation() {
+        let mut image = image::RgbImage::new(100, 100);
+        for (x, y) in [(69, 40), (70, 40), (71, 40), (70, 39), (70, 41)] {
+            image.put_pixel(x, y, Rgb([255, 255, 255]));
+        }
+        let center = Point::new(50.0, 50.0);
+        let angle = 0.6;
+        let rotated = rotate(
+            &image,
+            (center.x, center.y),
+            angle,
+            Interpolation::Bilinear,
+            Rgb([0, 0, 0]),
+        );
+
+        let point = rotate_point(Point::new(70.0, 40.0), center, angle);
+        let pixel = rotated.get_pixel(point.x.round() as u32, point.y.round() as u32);
+        assert!(pixel[0] > 100);
+
+        let back = rotate_point(point, center, -angle);
+        assert!((back.x - 70.0).abs() < 0.01 && (back.y - 40.0).abs() < 0.01);
     }
 }

@@ -292,8 +292,8 @@ impl Default for HeadPoseConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            max_yaw: 20.0,
-            max_pitch: 20.0,
+            max_yaw: 15.0,
+            max_pitch: 30.0,
         }
     }
 }
@@ -362,7 +362,7 @@ pub struct EyeFilterConfig {
 }
 
 fn default_min_open_probability() -> f32 {
-    0.4
+    0.2
 }
 
 impl Default for EyeFilterConfig {

@@ -7,7 +7,9 @@
 //! and translation to align eyes at the desired positions in one operation.
 
 use crate::config::Config;
-use crate::pipeline::{computed_keys, PipelineContext, Point, ProcessingStep, StepOutcome};
+use crate::pipeline::{
+    computed_keys, ComputedValue, PipelineContext, Point, ProcessingStep, StepOutcome, Thumbnail,
+};
 use async_trait::async_trait;
 use image::{DynamicImage, Rgb, RgbImage};
 use std::borrow::Cow;
@@ -100,6 +102,11 @@ impl ProcessingStep for AlignmentStep {
         // Apply the transformation
         let aligned = apply_affine_transform(&image, &transform, output_size);
 
+        // Computed before the date is added to the image, as copies can have different dates
+        ctx.set_computed(
+            computed_keys::THUMBNAIL,
+            ComputedValue::Thumbnail(Thumbnail::new(&aligned)),
+        );
         ctx.image = Some(aligned);
 
         StepOutcome::Continue(ctx)

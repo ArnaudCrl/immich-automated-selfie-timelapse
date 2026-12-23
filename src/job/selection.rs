@@ -4,6 +4,7 @@
 //! the order in which the workers finish.
 
 use crate::config::{BurstConfig, TimeIntervalConfig, TimeRange};
+use crate::pipeline::Thumbnail;
 use chrono::{DateTime, NaiveDate};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -19,6 +20,8 @@ pub struct Candidate {
     pub favorite: bool,
     /// Quality score between 0 and 1.
     pub quality: f32,
+    /// Tiny version of the photo, to recognize copies.
+    pub thumbnail: Option<Thumbnail>,
 }
 
 /// A photo that was not selected, with the skip reason.
@@ -30,7 +33,7 @@ pub struct Rejected {
 
 /// Choose which photos to leave out.
 ///
-/// Bursts are reduced to a single photo first, then the limit per day/week/month
+/// Copies of the same photo are removed first. Bursts are then reduced to a single photo, and the limit per day/week/month
 /// applies to the remaining ones. Favorites come first, then the highest quality.
 pub fn reject_extra_photos(
     mut candidates: Vec<Candidate>,
@@ -39,6 +42,8 @@ pub fn reject_extra_photos(
 ) -> Vec<Rejected> {
     let mut rejected = Vec::new();
     candidates.sort_by(|a, b| (&a.timestamp, &a.asset_id).cmp(&(&b.timestamp, &b.asset_id)));
+
+    candidates = remove_copies(candidates, &mut rejected);
 
     if burst.enabled {
         let window_ms = i64::from(burst.window_secs) * 1000;
@@ -64,6 +69,33 @@ pub fn reject_extra_photos(
     }
 
     rejected
+}
+
+/// Keep a single version of each photo and move the others to `rejected`.
+///
+/// Expects photos sorted by time. The oldest version is kept, since copies often get the
+/// date they were shared or saved instead of the date the photo was taken.
+fn remove_copies(candidates: Vec<Candidate>, rejected: &mut Vec<Rejected>) -> Vec<Candidate> {
+    let mut kept: Vec<Candidate> = Vec::new();
+    for candidate in candidates {
+        let original = kept
+            .iter_mut()
+            .find(|k| match (&k.thumbnail, &candidate.thumbnail) {
+                (Some(a), Some(b)) => a.is_copy_of(b),
+                _ => false,
+            });
+        match original {
+            Some(original) => {
+                original.favorite |= candidate.favorite;
+                rejected.push(Rejected {
+                    candidate,
+                    reason: "duplicate",
+                });
+            }
+            None => kept.push(candidate),
+        }
+    }
+    kept
 }
 
 /// Keep the `max` best photos of each group and move the others to `rejected`.
@@ -143,6 +175,7 @@ mod tests {
             path: PathBuf::from(id),
             favorite: false,
             quality,
+            thumbnail: None,
         }
     }
 
@@ -233,6 +266,35 @@ mod tests {
     fn test_invalid_timestamps_are_not_bursts() {
         let photos = vec![photo("a", "a", 0.5), photo("b", "b", 0.5)];
         assert!(reject_extra_photos(photos, &burst(true), &interval(false, 1)).is_empty());
+    }
+
+    #[test]
+    fn test_oldest_copy_is_kept() {
+        let gradient = |scale: u32| {
+            let image = image::GrayImage::from_fn(64, 64, |x, y| {
+                image::Luma([((x * scale + y) % 256) as u8])
+            });
+            Some(Thumbnail::new(&image.into()))
+        };
+        let mut photos = vec![
+            photo("copy", "2024-06-29T12:00:00.000Z", 0.9),
+            photo("original", "2008-07-09T12:00:00.000Z", 0.5),
+            photo("other", "2008-07-09T12:00:00.000Z", 0.4),
+        ];
+        photos[0].thumbnail = gradient(3);
+        photos[0].favorite = true;
+        photos[1].thumbnail = gradient(3);
+        photos[2].thumbnail = gradient(1);
+
+        let rejected = reject_extra_photos(photos.clone(), &burst(false), &interval(false, 1));
+        assert_eq!(rejected_ids(&rejected), [("copy", "duplicate")]);
+
+        // The favorite status of the copy is not lost
+        let rejected = reject_extra_photos(photos, &burst(false), &interval(true, 1));
+        assert_eq!(
+            rejected_ids(&rejected),
+            [("copy", "duplicate"), ("other", "time_interval")]
+        );
     }
 
     #[test]

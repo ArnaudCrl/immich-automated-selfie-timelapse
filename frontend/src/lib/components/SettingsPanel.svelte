@@ -87,6 +87,10 @@
             max_photos: Number(config.processing.time_interval.max_photos),
             time_range: config.processing.time_interval.time_range,
           },
+          burst: {
+            enabled: config.processing.burst.enabled,
+            window_secs: Number(config.processing.burst.window_secs),
+          },
         },
         video: {
           enabled: config.video.enabled,
@@ -483,6 +487,39 @@
                             >{label}</button>
                           {/each}
                         </div>
+                      </div>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+
+              <!-- Burst Filter Section -->
+              <div class="setting-section">
+                <div class="section-header">
+                  <span class="section-title">Burst Filter</span>
+                  <input
+                    type="checkbox"
+                    bind:checked={config.processing.burst.enabled}
+                  />
+                </div>
+
+                {#if config.processing.burst.enabled}
+                  <div class="sub-settings-group">
+                    <div class="setting-row">
+                      <label for="burst-window">
+                        <span class="setting-label">Time Window</span>
+                        <span class="setting-hint">Keep only the best photo within this duration</span>
+                      </label>
+                      <div class="setting-control">
+                        <input
+                          id="burst-window"
+                          type="number"
+                          class="inline-number"
+                          bind:value={config.processing.burst.window_secs}
+                          min="1"
+                          max="86400"
+                        />
+                        <span class="setting-label">seconds</span>
                       </div>
                     </div>
                   </div>

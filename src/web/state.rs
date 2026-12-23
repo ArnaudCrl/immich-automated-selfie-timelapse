@@ -121,6 +121,12 @@ impl AtomicSkipStats {
         self.kept.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    /// Move a photo from the kept counter to the given skip reason.
+    pub fn reject_kept(&self, reason: &str) {
+        self.kept.fetch_sub(1, Ordering::SeqCst);
+        self.increment(reason);
+    }
+
     /// Increment a counter for the given reason string.
     ///
     /// If the reason doesn't exist yet, it's created with an initial count of 1.

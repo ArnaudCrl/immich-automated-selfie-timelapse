@@ -16,6 +16,7 @@
 mod crop_utils;
 mod debug_utils;
 mod orientation;
+mod quality;
 pub mod steps;
 mod traits;
 mod types;
@@ -45,6 +46,8 @@ pub enum PipelineResult {
         asset_id: String,
         /// Timestamp for file naming.
         timestamp: String,
+        /// Quality score between 0 and 1.
+        quality: f32,
         /// Debug images if keep_intermediates was enabled.
         debug_images: Vec<(String, DebugImage)>,
     },
@@ -280,6 +283,7 @@ impl Pipeline {
         }
 
         // All steps completed successfully
+        let quality = quality::quality_score(&ctx);
         let final_image = match ctx.image {
             Some(img) => img,
             None => {
@@ -302,6 +306,7 @@ impl Pipeline {
             image: final_image,
             asset_id,
             timestamp,
+            quality,
             debug_images,
         }
     }

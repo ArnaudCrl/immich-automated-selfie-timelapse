@@ -476,6 +476,43 @@ pub enum TimeRange {
     Month,
 }
 
+/// Burst filter configuration.
+///
+/// Keeps only the best of the photos taken within a short time window.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BurstConfig {
+    /// Whether the burst filter is enabled.
+    pub enabled: bool,
+
+    /// Duration of the window in seconds, starting at the first photo of the burst.
+    pub window_secs: u32,
+}
+
+impl BurstConfig {
+    /// Longest allowed window (one day).
+    pub const MAX_WINDOW_SECS: u32 = 24 * 60 * 60;
+
+    /// Validate the configuration values.
+    pub fn validate(&self) -> Result<()> {
+        if self.enabled && !(1..=Self::MAX_WINDOW_SECS).contains(&self.window_secs) {
+            return Err(Error::Config(format!(
+                "Burst window_secs must be between 1 and {}",
+                Self::MAX_WINDOW_SECS
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl Default for BurstConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            window_secs: 5,
+        }
+    }
+}
+
 /// Time interval configuration.
 ///
 /// Limits the number of successfully processed photos per time range
@@ -578,6 +615,10 @@ pub struct ProcessingConfig {
     /// Time interval settings.
     #[serde(default)]
     pub time_interval: TimeIntervalConfig,
+
+    /// Burst filter settings.
+    #[serde(default)]
+    pub burst: BurstConfig,
 }
 
 impl Default for ProcessingConfig {
@@ -595,6 +636,7 @@ impl Default for ProcessingConfig {
             alignment: AlignmentConfig::default(),
             timestamp: TimestampConfig::default(),
             time_interval: TimeIntervalConfig::default(),
+            burst: BurstConfig::default(),
         }
     }
 }
@@ -617,6 +659,7 @@ impl ProcessingConfig {
         self.alignment.validate()?;
         self.timestamp.validate()?;
         self.time_interval.validate()?;
+        self.burst.validate()?;
         Ok(())
     }
 }

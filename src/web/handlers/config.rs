@@ -1,7 +1,7 @@
 //! Configuration endpoints.
 
 use crate::config::{
-    AlignmentConfig, BlurConfig, BrightnessConfig, CropConfig, EyeFilterConfig,
+    AlignmentConfig, BlurConfig, BrightnessConfig, BurstConfig, CropConfig, EyeFilterConfig,
     FaceResolutionConfig, HeadPoseConfig, OutputConfig, ProcessingConfig, TimeIntervalConfig,
     TimestampConfig, VideoConfig, CONFIG_PATH,
 };
@@ -58,6 +58,7 @@ pub struct ProcessingConfigUpdate {
     pub alignment: Option<AlignmentConfig>,
     pub timestamp: Option<TimestampConfig>,
     pub time_interval: Option<TimeIntervalConfig>,
+    pub burst: Option<BurstConfig>,
 }
 
 /// Video configuration update fields.
@@ -195,6 +196,19 @@ fn validate_processing_config(proc: &ProcessingConfigUpdate) -> Result<(), Valid
         }
     }
 
+    if let Some(ref burst) = proc.burst {
+        if burst.validate().is_err() {
+            return Err(ValidationError::new(
+                "processing.burst.window_secs",
+                format!(
+                    "must be between 1 and {}, got {}",
+                    BurstConfig::MAX_WINDOW_SECS,
+                    burst.window_secs
+                ),
+            ));
+        }
+    }
+
     if let Some(ref pl) = proc.time_interval {
         if pl.enabled && pl.max_photos == 0 {
             return Err(ValidationError::new(
@@ -311,6 +325,9 @@ pub async fn update_config(
             }
             if let Some(v) = proc.time_interval {
                 config.processing.time_interval = v;
+            }
+            if let Some(v) = proc.burst {
+                config.processing.burst = v;
             }
         }
 

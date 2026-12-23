@@ -7,8 +7,8 @@
 //! 4. Compiling processed images into a timelapse video
 
 mod processing;
+mod selection;
 
-use crate::config::{TimeIntervalConfig, TimeRange};
 use crate::error::{Error, Result};
 use crate::immich_api::{Asset, FaceData, ImmichClient};
 use crate::pipeline::Pipeline;
@@ -17,98 +17,14 @@ use crate::video::compile_timelapse;
 use crate::web::{AppState, AtomicSkipStats, JobStatus, Progress};
 
 use processing::{process_single_asset, AssetProcessResult, DebugDirs, OutputDirs};
+use selection::reject_extra_photos;
 
-use chrono::NaiveDate;
 use futures_util::stream::{self, StreamExt, TryStreamExt};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
-
-/// Tracks per-time-bucket photo counts for limiting.
-///
-/// Thread-safe: uses atomic counters with fetch_add + undo pattern
-/// so concurrent workers can claim slots without races.
-pub struct TimeIntervalTracker {
-    max_photos: u32,
-    time_range: TimeRange,
-    buckets: RwLock<HashMap<String, Arc<AtomicU32>>>,
-}
-
-impl TimeIntervalTracker {
-    /// Create a tracker if photo limiting is enabled, otherwise return None.
-    pub fn new(config: &TimeIntervalConfig) -> Option<Self> {
-        if !config.enabled {
-            return None;
-        }
-        Some(Self {
-            max_photos: config.max_photos,
-            time_range: config.time_range,
-            buckets: RwLock::new(HashMap::new()),
-        })
-    }
-
-    /// Try to claim a slot for the given timestamp.
-    /// Returns true if the slot was claimed, false if the bucket is full.
-    pub fn try_claim(&self, timestamp: &str) -> bool {
-        let key = self.bucket_key(timestamp);
-
-        // Get or create the atomic counter for this bucket
-        let counter = {
-            // Try read lock first
-            let buckets = self.buckets.read().expect("bucket lock poisoned");
-            if let Some(counter) = buckets.get(&key) {
-                counter.clone()
-            } else {
-                drop(buckets);
-                let mut buckets = self.buckets.write().expect("bucket lock poisoned");
-                buckets
-                    .entry(key)
-                    .or_insert_with(|| Arc::new(AtomicU32::new(0)))
-                    .clone()
-            }
-        };
-
-        // Atomically try to claim: increment, check, undo if over limit
-        let prev = counter.fetch_add(1, Ordering::SeqCst);
-        if prev < self.max_photos {
-            true
-        } else {
-            counter.fetch_sub(1, Ordering::SeqCst);
-            false
-        }
-    }
-
-    /// Check if the bucket for the given timestamp is already full.
-    /// This is a non-mutating check used to skip processing early.
-    pub fn is_full(&self, timestamp: &str) -> bool {
-        let key = self.bucket_key(timestamp);
-        let buckets = self.buckets.read().expect("bucket lock poisoned");
-        if let Some(counter) = buckets.get(&key) {
-            counter.load(Ordering::SeqCst) >= self.max_photos
-        } else {
-            false
-        }
-    }
-
-    /// Compute the bucket key from a timestamp string.
-    fn bucket_key(&self, timestamp: &str) -> String {
-        // Parse date from ISO 8601 timestamp (e.g. "2024-01-15" or "2024-01-15T12:34:56Z")
-        let date_str = timestamp.get(..10).unwrap_or(timestamp);
-        let date = NaiveDate::parse_from_str(date_str, "%Y-%m-%d").unwrap_or_default();
-
-        match self.time_range {
-            TimeRange::Day => date.format("%Y-%m-%d").to_string(),
-            TimeRange::Week => {
-                use chrono::Datelike;
-                format!("{}-W{:02}", date.iso_week().year(), date.iso_week().week())
-            }
-            TimeRange::Month => date.format("%Y-%m").to_string(),
-        }
-    }
-}
 
 /// Parameters for starting a processing job.
 #[derive(Debug, Clone)]
@@ -306,10 +222,6 @@ async fn run_job_inner(
     let pipeline = Arc::new(Pipeline::with_steps_from_config(&config));
     tracing::debug!("Pipeline steps: {:?}", pipeline.step_ids());
 
-    // Create photo limit tracker if enabled
-    let time_interval_tracker =
-        TimeIntervalTracker::new(&config.processing.time_interval).map(Arc::new);
-
     // Process images in parallel with concurrency limit
     let completed = Arc::new(AtomicU32::new(0));
     let semaphore = Arc::new(Semaphore::new(config.processing.max_workers));
@@ -343,9 +255,6 @@ async fn run_job_inner(
         // Clone skip stats for this task
         let skip_stats = skip_stats.clone();
 
-        // Clone photo limit tracker for this task
-        let time_interval_tracker = time_interval_tracker.clone();
-
         let task_base = params_base.clone();
 
         let handle = tokio::spawn(async move {
@@ -366,7 +275,6 @@ async fn run_job_inner(
                 &task_cancel_token,
                 &skip_stats,
                 &pipeline,
-                time_interval_tracker.as_ref(),
             )
             .await;
 
@@ -409,6 +317,31 @@ async fn run_job_inner(
         return Err(Error::Cancelled);
     }
 
+    // Now that all photos have a score, remove those exceeding the burst and time limits
+    let candidates = results
+        .iter()
+        .filter_map(|result| match result {
+            AssetProcessResult::Success(candidate) => Some(candidate.clone()),
+            _ => None,
+        })
+        .collect();
+    let rejected = reject_extra_photos(
+        candidates,
+        &config.processing.burst,
+        &config.processing.time_interval,
+    );
+    for rejected in &rejected {
+        tracing::debug!(
+            "Asset {} not selected: {} (quality: {:.2}, favorite: {})",
+            rejected.candidate.asset_id,
+            rejected.reason,
+            rejected.candidate.quality,
+            rejected.candidate.favorite
+        );
+        tokio::fs::remove_file(&rejected.candidate.path).await?;
+        skip_stats.reject_kept(rejected.reason);
+    }
+
     // Get final skip statistics from atomic counters
     let final_skip_stats = skip_stats.snapshot();
 
@@ -419,7 +352,7 @@ async fn run_job_inner(
     let mut all_same_error = true;
     for result in &results {
         match result {
-            AssetProcessResult::Success { .. } => successful += 1,
+            AssetProcessResult::Success(_) => successful += 1,
             AssetProcessResult::Error { error, .. } => {
                 errors += 1;
                 match &first_error {
@@ -450,6 +383,7 @@ async fn run_job_inner(
             }
         }
     }
+    successful -= rejected.len();
     let skipped = final_skip_stats.total();
 
     tracing::info!(

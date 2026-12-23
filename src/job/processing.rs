@@ -8,7 +8,7 @@ use crate::immich_api::{Asset, FaceData, ImmichClient};
 use crate::pipeline::{Pipeline, PipelineContext, PipelineResult};
 use crate::web::AtomicSkipStats;
 
-use super::TimeIntervalTracker;
+use super::selection::Candidate;
 
 use bytes::Bytes;
 use image::codecs::jpeg::JpegEncoder;
@@ -45,7 +45,7 @@ pub struct DebugDirs {
 #[allow(dead_code)]
 pub enum AssetProcessResult {
     /// Successfully processed.
-    Success { asset_id: String },
+    Success(Candidate),
     /// Skipped for some reason.
     Skipped { asset_id: String, reason: String },
     /// Error during processing.
@@ -87,7 +87,6 @@ pub async fn process_single_asset(
     cancel_token: &CancellationToken,
     skip_stats: &Arc<AtomicSkipStats>,
     pipeline: &Pipeline,
-    time_interval: Option<&Arc<TimeIntervalTracker>>,
 ) -> AssetProcessResult {
     let asset_id = &asset.id;
 
@@ -95,22 +94,6 @@ pub async fn process_single_asset(
 
     // Create pipeline context
     let mut ctx = PipelineContext::new(asset_id.clone(), timestamp.clone(), face_data.clone());
-
-    // Early check: skip if the time slot is already full (avoids wasting processing time)
-    if let Some(tracker) = time_interval {
-        if tracker.is_full(&timestamp) {
-            tracing::debug!(
-                "Asset {} skipped early: time slot already full (timestamp: {})",
-                asset_id,
-                timestamp
-            );
-            skip_stats.increment("time_interval");
-            return AssetProcessResult::Skipped {
-                asset_id: asset_id.clone(),
-                reason: "Time interval too short".to_string(),
-            };
-        }
-    }
 
     // Check before download (potentially slow)
     if cancel_token.is_cancelled() {
@@ -152,24 +135,9 @@ pub async fn process_single_asset(
             image,
             asset_id,
             timestamp,
+            quality,
             ..
         } => {
-            // Check photo limit before saving
-            if let Some(tracker) = time_interval {
-                if !tracker.try_claim(&timestamp) {
-                    tracing::debug!(
-                        "Asset {} skipped: time interval too short (timestamp: {})",
-                        asset_id,
-                        timestamp
-                    );
-                    skip_stats.increment("time_interval");
-                    return AssetProcessResult::Skipped {
-                        asset_id,
-                        reason: "Time interval too short".to_string(),
-                    };
-                }
-            }
-
             // Sanitize timestamp for filename
             let safe_timestamp: String = timestamp
                 .chars()
@@ -218,7 +186,13 @@ pub async fn process_single_asset(
             }
 
             skip_stats.increment_kept();
-            AssetProcessResult::Success { asset_id }
+            AssetProcessResult::Success(Candidate {
+                asset_id,
+                timestamp,
+                path: output_path,
+                favorite: asset.is_favorite,
+                quality,
+            })
         }
         PipelineResult::Skipped {
             asset_id, reason, ..
@@ -240,6 +214,7 @@ mod tests {
             original_file_name: None,
             file_created_at: Some("2024-01-01T23:30:00.000Z".to_string()),
             local_date_time: Some("2024-01-02T00:30:00.000Z".to_string()),
+            is_favorite: false,
         };
         assert_eq!(asset_timestamp(&asset), "2024-01-02T00:30:00.000Z");
 

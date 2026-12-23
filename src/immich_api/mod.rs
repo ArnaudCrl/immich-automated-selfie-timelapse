@@ -49,6 +49,8 @@ pub struct Asset {
     pub original_file_name: Option<String>,
     pub file_created_at: Option<String>,
     pub local_date_time: Option<String>,
+    #[serde(default)]
+    pub is_favorite: bool,
 }
 
 /// Face data from Immich.

@@ -21,7 +21,8 @@ Use Immich's built-in face recognition to find all photos of a person, then runs
 - **Blur detection** - Discards blurry photos using gradient magnitude analysis (Sobel operator)
 - **Brightness filtering** - Removes photos that are too dark or overexposed
 - **Face resolution filtering** - Skips photos where the face is too small
-- **Photo limiting** - Caps photos per day/week/month to avoid over-representing busy periods
+- **Photo limiting** - Keeps the best photos per day/week/month to avoid over-representing busy periods (Immich favorites are picked first)
+- **Burst filtering** - Optionally keeps only the best of the photos taken within a few seconds
 - **Timestamp overlay** - Optionally overlays the date on each frame
 - **Video compilation** - Automatically compiles processed photos into an MP4 timelapse using FFmpeg
 - **Web UI** - Configure all settings and monitor progress through a built-in web interface

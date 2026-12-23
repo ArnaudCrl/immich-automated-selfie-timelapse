@@ -10,6 +10,10 @@ use crate::config::Config;
 use crate::pipeline::{computed_keys, PipelineContext, Point, ProcessingStep, StepOutcome};
 use async_trait::async_trait;
 use image::{DynamicImage, Rgb, RgbImage};
+use std::borrow::Cow;
+
+/// Upper bound on the samples averaged per output pixel, along each axis.
+const MAX_SAMPLES_PER_AXIS: u32 = 8;
 
 /// Aligns faces based on eye positions.
 ///
@@ -19,7 +23,7 @@ use image::{DynamicImage, Rgb, RgbImage};
 ///    - Rotates to make eyes horizontal
 ///    - Scales to match desired inter-eye distance
 ///    - Translates to position eyes at configured target positions
-/// 3. Applies the transformation using bilinear interpolation
+/// 3. Applies the transformation to the original image, so that pixels are only resampled once
 pub struct AlignmentStep;
 
 #[async_trait]
@@ -70,6 +74,20 @@ impl ProcessingStep for AlignmentStep {
                 detail: Some("Eye positions are too close together for alignment".to_string()),
             };
         }
+
+        // Sample the original image when available: the resized crop includes a safety
+        // margin, so aligning it would enlarge an already reduced image.
+        let (image, left_eye, right_eye) = match ctx.source.take() {
+            Some((source, region)) => {
+                let resized_size = image.width();
+                (
+                    source,
+                    region.to_source(left_eye, resized_size),
+                    region.to_source(right_eye, resized_size),
+                )
+            }
+            None => (image, left_eye, right_eye),
+        };
 
         // Calculate the transformation matrix
         let transform = calculate_eye_alignment_transform(
@@ -227,14 +245,18 @@ fn calculate_eye_alignment_transform(
 
 /// Apply an affine transformation to an image.
 ///
-/// Uses inverse mapping with bilinear interpolation to avoid holes in the output.
+/// Uses inverse mapping to avoid holes in the output. Coordinates outside the image
+/// replicate the edge pixels. When the image is reduced, several samples are averaged
+/// per output pixel to avoid aliasing; otherwise bicubic interpolation keeps it sharp.
 fn apply_affine_transform(
     image: &DynamicImage,
     transform: &AffineMatrix,
     output_size: u32,
 ) -> DynamicImage {
-    let rgb = image.to_rgb8();
-    let (width, height) = rgb.dimensions();
+    let rgb: Cow<'_, RgbImage> = match image.as_rgb8() {
+        Some(r) => Cow::Borrowed(r),
+        None => Cow::Owned(image.to_rgb8()),
+    };
 
     // We need the inverse transform to do inverse mapping
     // For an affine transform, the inverse can be computed analytically
@@ -254,46 +276,90 @@ fn apply_affine_transform(
         f: (transform.d * transform.c - transform.a * transform.f) * inv_det,
     };
 
-    // Create output image using inverse mapping
+    // Source pixels covered by one output pixel, along each axis
+    let reduction = inv_det.abs().sqrt();
+    let samples = (reduction.ceil() as u32).clamp(1, MAX_SAMPLES_PER_AXIS);
+
     let output = RgbImage::from_fn(output_size, output_size, |x, y| {
-        // Map output pixel to source pixel
-        let (src_x, src_y) = inv_transform.transform_point(x as f32, y as f32);
+        if samples == 1 {
+            let (src_x, src_y) = inv_transform.transform_point(x as f32, y as f32);
+            return to_pixel(sample_bicubic(&rgb, src_x, src_y));
+        }
 
-        // Clamp coordinates to valid range (replicate edge pixels)
-        let clamped_x = src_x.clamp(0.0, (width - 1) as f32);
-        let clamped_y = src_y.clamp(0.0, (height - 1) as f32);
-
-        // Bilinear interpolation with clamped coordinates
-        let x0 = clamped_x.floor() as u32;
-        let y0 = clamped_y.floor() as u32;
-        let x1 = (x0 + 1).min(width - 1);
-        let y1 = (y0 + 1).min(height - 1);
-
-        let dx = clamped_x - x0 as f32;
-        let dy = clamped_y - y0 as f32;
-
-        let p00 = rgb.get_pixel(x0, y0);
-        let p10 = rgb.get_pixel(x1, y0);
-        let p01 = rgb.get_pixel(x0, y1);
-        let p11 = rgb.get_pixel(x1, y1);
-
-        let r = (p00[0] as f32 * (1.0 - dx) * (1.0 - dy)
-            + p10[0] as f32 * dx * (1.0 - dy)
-            + p01[0] as f32 * (1.0 - dx) * dy
-            + p11[0] as f32 * dx * dy) as u8;
-        let g = (p00[1] as f32 * (1.0 - dx) * (1.0 - dy)
-            + p10[1] as f32 * dx * (1.0 - dy)
-            + p01[1] as f32 * (1.0 - dx) * dy
-            + p11[1] as f32 * dx * dy) as u8;
-        let b = (p00[2] as f32 * (1.0 - dx) * (1.0 - dy)
-            + p10[2] as f32 * dx * (1.0 - dy)
-            + p01[2] as f32 * (1.0 - dx) * dy
-            + p11[2] as f32 * dx * dy) as u8;
-
-        Rgb([r, g, b])
+        let mut sum = [0.0f32; 3];
+        for sy in 0..samples {
+            for sx in 0..samples {
+                let offset = |s: u32| (s as f32 + 0.5) / samples as f32 - 0.5;
+                let (src_x, src_y) =
+                    inv_transform.transform_point(x as f32 + offset(sx), y as f32 + offset(sy));
+                let value = sample_bilinear(&rgb, src_x, src_y);
+                for c in 0..3 {
+                    sum[c] += value[c];
+                }
+            }
+        }
+        let count = (samples * samples) as f32;
+        to_pixel(sum.map(|v| v / count))
     });
 
     DynamicImage::ImageRgb8(output)
+}
+
+fn to_pixel(value: [f32; 3]) -> Rgb<u8> {
+    Rgb(value.map(|v| v.round().clamp(0.0, 255.0) as u8))
+}
+
+/// Get a pixel, replicating the edges for coordinates outside the image.
+fn pixel_clamped(image: &RgbImage, x: i32, y: i32) -> [f32; 3] {
+    let x = x.clamp(0, image.width() as i32 - 1) as u32;
+    let y = y.clamp(0, image.height() as i32 - 1) as u32;
+    image.get_pixel(x, y).0.map(f32::from)
+}
+
+fn sample_bilinear(image: &RgbImage, x: f32, y: f32) -> [f32; 3] {
+    let (x0, y0) = (x.floor(), y.floor());
+    let (dx, dy) = (x - x0, y - y0);
+    weighted_sum(
+        image,
+        x0 as i32,
+        y0 as i32,
+        &[1.0 - dx, dx],
+        &[1.0 - dy, dy],
+    )
+}
+
+/// Bicubic interpolation with the Catmull-Rom kernel.
+fn sample_bicubic(image: &RgbImage, x: f32, y: f32) -> [f32; 3] {
+    let weights = |t: f32| {
+        [
+            ((-0.5 * t + 1.0) * t - 0.5) * t,
+            (1.5 * t - 2.5) * t * t + 1.0,
+            ((-1.5 * t + 2.0) * t + 0.5) * t,
+            (0.5 * t - 0.5) * t * t,
+        ]
+    };
+    let (x0, y0) = (x.floor(), y.floor());
+    weighted_sum(
+        image,
+        x0 as i32 - 1,
+        y0 as i32 - 1,
+        &weights(x - x0),
+        &weights(y - y0),
+    )
+}
+
+/// Weighted sum of a block of pixels starting at (x, y).
+fn weighted_sum(image: &RgbImage, x: i32, y: i32, wx: &[f32], wy: &[f32]) -> [f32; 3] {
+    let mut sum = [0.0f32; 3];
+    for (j, wy) in wy.iter().enumerate() {
+        for (i, wx) in wx.iter().enumerate() {
+            let pixel = pixel_clamped(image, x + i as i32, y + j as i32);
+            for c in 0..3 {
+                sum[c] += pixel[c] * wx * wy;
+            }
+        }
+    }
+    sum
 }
 
 #[cfg(test)]
@@ -330,5 +396,45 @@ mod tests {
             }
             other => panic!("Expected Error without landmarks, got {:?}", other),
         }
+    }
+
+    fn gradient_image(size: u32) -> DynamicImage {
+        DynamicImage::ImageRgb8(RgbImage::from_fn(size, size, |x, y| {
+            Rgb([(x * 2) as u8, (y * 2) as u8, 100])
+        }))
+    }
+
+    #[test]
+    fn test_identity_transform_preserves_pixels() {
+        let image = gradient_image(100);
+        let output = apply_affine_transform(&image, &AffineMatrix::scale(1.0), 100);
+        assert_eq!(output.to_rgb8(), image.to_rgb8());
+    }
+
+    #[test]
+    fn test_reduction_averages_fine_detail() {
+        // One pixel wide stripes must turn into flat gray, not into aliased stripes
+        let image = DynamicImage::ImageRgb8(RgbImage::from_fn(400, 400, |x, _| {
+            Rgb([if x % 2 == 0 { 0 } else { 200 }; 3])
+        }));
+        let output = apply_affine_transform(&image, &AffineMatrix::scale(0.25), 100).to_rgb8();
+        for x in 10..90 {
+            let value = output.get_pixel(x, 50)[0];
+            assert!((90..=110).contains(&value), "aliasing at {x}: {value}");
+        }
+    }
+
+    #[test]
+    fn test_transform_places_eyes_on_target() {
+        let config = crate::config::AlignmentConfig::default();
+        let (left, right) = (Point::new(310.0, 420.0), Point::new(395.0, 455.0));
+        let transform = calculate_eye_alignment_transform(left, right, 512, &config);
+
+        let (lx, ly) = transform.transform_point(left.x, left.y);
+        let (rx, ry) = transform.transform_point(right.x, right.y);
+        assert!((lx - 512.0 * config.left_eye_x()).abs() < 0.01);
+        assert!((rx - 512.0 * (1.0 - config.left_eye_x())).abs() < 0.01);
+        assert!((ly - 512.0 * config.left_eye_y()).abs() < 0.01);
+        assert!((ry - ly).abs() < 0.01);
     }
 }

@@ -8,10 +8,11 @@
 //! Output: [yaw, pitch, roll] in degrees
 
 use crate::error::{Error, Result};
+use crate::models::load_session;
 use crate::pipeline::HeadPose;
 use image::DynamicImage;
 use ndarray::Array4;
-use ort::session::{builder::GraphOptimizationLevel, Session};
+use ort::session::Session;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -30,18 +31,7 @@ impl DMHeadModel {
 
     /// Load the DMHead model from the given path.
     pub fn load(model_path: impl AsRef<Path>) -> Result<Self> {
-        let session = Session::builder()
-            .map_err(|e| Error::Model(format!("Failed to create ONNX session builder: {}", e)))?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(|e| Error::Model(format!("Failed to set optimization level: {}", e)))?
-            .commit_from_file(model_path.as_ref())
-            .map_err(|e| {
-                Error::Model(format!(
-                    "Failed to load DMHead model from {}: {}",
-                    model_path.as_ref().display(),
-                    e
-                ))
-            })?;
+        let session = load_session(model_path.as_ref())?;
 
         Ok(Self {
             session: Mutex::new(session),

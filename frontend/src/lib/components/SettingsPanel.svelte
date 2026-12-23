@@ -64,6 +64,10 @@
             max_yaw: Number(config.processing.head_pose.max_yaw),
             max_pitch: Number(config.processing.head_pose.max_pitch),
           },
+          sunglasses: {
+            enabled: config.processing.sunglasses.enabled,
+            max_probability: Number(config.processing.sunglasses.max_probability),
+          },
           eye_filter: {
             enabled: config.processing.eye_filter.enabled,
             min_ear: Number(config.processing.eye_filter.min_ear),
@@ -354,6 +358,39 @@
                           step="5"
                         />
                         <span class="value">{config.processing.head_pose.max_pitch.toFixed(0)}°</span>
+                      </div>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+
+              <!-- Sunglasses Filter Section -->
+              <div class="setting-section">
+                <div class="section-header">
+                  <span class="section-title">Sunglasses Filter</span>
+                  <input
+                    type="checkbox"
+                    bind:checked={config.processing.sunglasses.enabled}
+                  />
+                </div>
+
+                {#if config.processing.sunglasses.enabled}
+                  <div class="sub-settings-group">
+                    <div class="setting-row">
+                      <label for="sunglasses-probability">
+                        <span class="setting-label">Max Probability</span>
+                        <span class="setting-hint">Lower values discard more photos</span>
+                      </label>
+                      <div class="setting-control">
+                        <input
+                          id="sunglasses-probability"
+                          type="range"
+                          bind:value={config.processing.sunglasses.max_probability}
+                          min="0.1"
+                          max="0.95"
+                          step="0.05"
+                        />
+                        <span class="value">{Math.round(config.processing.sunglasses.max_probability * 100)}%</span>
                       </div>
                     </div>
                   </div>

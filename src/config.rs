@@ -317,6 +317,37 @@ impl HeadPoseConfig {
     }
 }
 
+/// Sunglasses filter configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SunglassesConfig {
+    /// Whether the sunglasses filter is enabled.
+    pub enabled: bool,
+
+    /// Photos with a higher probability of sunglasses are skipped (0.0-1.0).
+    pub max_probability: f32,
+}
+
+impl Default for SunglassesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_probability: 0.7,
+        }
+    }
+}
+
+impl SunglassesConfig {
+    /// Validate the configuration values.
+    pub fn validate(&self) -> Result<()> {
+        if self.enabled && !(0.0..=1.0).contains(&self.max_probability) {
+            return Err(Error::Config(
+                "Sunglasses max_probability must be between 0.0 and 1.0".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Eye filter configuration for blink detection.
 ///
 /// Uses Eye Aspect Ratio (EAR) computed from facial landmarks to detect
@@ -596,6 +627,10 @@ pub struct ProcessingConfig {
     #[serde(default)]
     pub head_pose: HeadPoseConfig,
 
+    /// Sunglasses filter settings.
+    #[serde(default)]
+    pub sunglasses: SunglassesConfig,
+
     /// Eye filter settings (blink detection).
     #[serde(default)]
     pub eye_filter: EyeFilterConfig,
@@ -631,6 +666,7 @@ impl Default for ProcessingConfig {
             blur: BlurConfig::default(),
             brightness: BrightnessConfig::default(),
             head_pose: HeadPoseConfig::default(),
+            sunglasses: SunglassesConfig::default(),
             eye_filter: EyeFilterConfig::default(),
             output: OutputConfig::default(),
             alignment: AlignmentConfig::default(),
@@ -654,6 +690,7 @@ impl ProcessingConfig {
         self.blur.validate()?;
         self.brightness.validate()?;
         self.head_pose.validate()?;
+        self.sunglasses.validate()?;
         self.eye_filter.validate()?;
         self.output.validate()?;
         self.alignment.validate()?;

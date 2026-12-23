@@ -12,6 +12,7 @@ mod eye_filter;
 mod face_resolution;
 mod head_pose;
 mod landmarks;
+mod sunglasses;
 mod timestamp;
 
 pub use alignment::AlignmentStep;
@@ -23,4 +24,5 @@ pub use eye_filter::EyeFilterStep;
 pub use face_resolution::FaceResolutionStep;
 pub use head_pose::HeadPoseStep;
 pub use landmarks::LandmarksStep;
+pub use sunglasses::SunglassesStep;
 pub use timestamp::TimestampStep;

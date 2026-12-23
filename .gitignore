@@ -13,7 +13,7 @@ config.toml
 .env
 
 # ONNX models (large binaries)
-models/
+/models/
 
 # OS
 .DS_Store

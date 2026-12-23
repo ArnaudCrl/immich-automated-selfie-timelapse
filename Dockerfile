@@ -22,7 +22,7 @@ FROM ubuntu:24.04 AS rust-build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates \
     cmake g++ make pkg-config \
-    libssl-dev libdlib-dev libatlas-base-dev liblapack-dev \
+    libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
 ENV PATH="/root/.cargo/bin:${PATH}"
@@ -63,14 +63,10 @@ RUN touch src/main.rs src/lib.rs && cargo build --release
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
-    libdlib19.1 \
-    libatlas3-base \
-    liblapack3 \
     libssl3 \
     libgomp1 \
     ca-certificates \
     curl \
-    bzip2 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -85,13 +81,7 @@ RUN mkdir -p models && \
     echo "005daa03aaa0f7120d94300e1115633cd886f7846e4321af11854bfd880873da  models/sgc_is_s_48x48.onnx" | sha256sum -c && \
     curl -fsSL -o models/segformer_b0.onnx \
         https://github.com/yakhyo/face-parsing/releases/download/weights/segformer_b0.onnx && \
-    echo "4054872cbc2e7a3c3c7249ecc5339ea3ee0781df20bf6a9210ba2cd26d42c04a  models/segformer_b0.onnx" | sha256sum -c && \
-    curl -fsSL -o /tmp/shape_predictor.dat.bz2 \
-        https://dlib.net/files/shape_predictor_68_face_landmarks.dat.bz2 && \
-    echo "7d6637b8f34ddb0c1363e09a4628acb34314019ec3566fd66b80c04dda6980f5  /tmp/shape_predictor.dat.bz2" | sha256sum -c && \
-    bzip2 -d < /tmp/shape_predictor.dat.bz2 > models/shape_predictor_68_face_landmarks.dat && \
-    rm /tmp/shape_predictor.dat.bz2 && \
-    apt-get purge -y --autoremove bzip2
+    echo "4054872cbc2e7a3c3c7249ecc5339ea3ee0781df20bf6a9210ba2cd26d42c04a  models/segformer_b0.onnx" | sha256sum -c
 
 # Copy artifacts from build stages
 COPY --from=models-build /models/face_mesh.onnx /models/face_expressions.onnx ./models/

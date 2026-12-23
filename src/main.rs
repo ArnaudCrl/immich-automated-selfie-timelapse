@@ -5,7 +5,7 @@
 use immich_timelapse::{
     config::{Config, CONFIG_PATH},
     error::PERMISSION_HINT,
-    models::DlibLandmarks,
+    models::FaceMesh,
     web::{self, AppState},
 };
 use std::net::SocketAddr;
@@ -47,10 +47,10 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Pre-load ML models to avoid loading during processing
-    match DlibLandmarks::init() {
-        Ok(_) => tracing::info!("Dlib landmarks model loaded"),
+    match FaceMesh::global() {
+        Ok(_) => tracing::info!("Face mesh model loaded"),
         Err(e) => tracing::warn!(
-            "Dlib landmarks model not available: {} - landmark detection will be skipped",
+            "Face mesh model not available: {} - no photo can be processed",
             e
         ),
     }

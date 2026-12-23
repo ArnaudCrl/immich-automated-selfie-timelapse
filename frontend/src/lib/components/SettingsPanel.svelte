@@ -430,9 +430,9 @@
                           bind:value={config.processing.obstruction.max_covered}
                           min="0.01"
                           max="0.5"
-                          step="0.01"
+                          step="0.005"
                         />
-                        <span class="value">{Math.round(config.processing.obstruction.max_covered * 100)}%</span>
+                        <span class="value">{(config.processing.obstruction.max_covered * 100).toFixed(1)}%</span>
                       </div>
                     </div>
                   </div>

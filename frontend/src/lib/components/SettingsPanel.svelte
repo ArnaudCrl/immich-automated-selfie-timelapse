@@ -68,6 +68,10 @@
             enabled: config.processing.sunglasses.enabled,
             max_probability: Number(config.processing.sunglasses.max_probability),
           },
+          obstruction: {
+            enabled: config.processing.obstruction.enabled,
+            max_covered: Number(config.processing.obstruction.max_covered),
+          },
           eye_filter: {
             enabled: config.processing.eye_filter.enabled,
             min_open_probability: Number(config.processing.eye_filter.min_open_probability),
@@ -391,6 +395,39 @@
                           step="0.05"
                         />
                         <span class="value">{Math.round(config.processing.sunglasses.max_probability * 100)}%</span>
+                      </div>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+
+              <!-- Obstruction Filter Section -->
+              <div class="setting-section">
+                <div class="section-header">
+                  <span class="section-title">Obstruction Filter</span>
+                  <input
+                    type="checkbox"
+                    bind:checked={config.processing.obstruction.enabled}
+                  />
+                </div>
+
+                {#if config.processing.obstruction.enabled}
+                  <div class="sub-settings-group">
+                    <div class="setting-row">
+                      <label for="obstruction-covered">
+                        <span class="setting-label">Max Covered Area</span>
+                        <span class="setting-hint">Part of the face hidden by something. Lower values discard more photos</span>
+                      </label>
+                      <div class="setting-control">
+                        <input
+                          id="obstruction-covered"
+                          type="range"
+                          bind:value={config.processing.obstruction.max_covered}
+                          min="0.01"
+                          max="0.5"
+                          step="0.01"
+                        />
+                        <span class="value">{Math.round(config.processing.obstruction.max_covered * 100)}%</span>
                       </div>
                     </div>
                   </div>

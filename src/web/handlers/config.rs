@@ -2,8 +2,8 @@
 
 use crate::config::{
     AlignmentConfig, BlurConfig, BrightnessConfig, BurstConfig, CropConfig, EyeFilterConfig,
-    FaceResolutionConfig, HeadPoseConfig, OutputConfig, ProcessingConfig, SunglassesConfig,
-    TimeIntervalConfig, TimestampConfig, VideoConfig, CONFIG_PATH,
+    FaceResolutionConfig, HeadPoseConfig, ObstructionConfig, OutputConfig, ProcessingConfig,
+    SunglassesConfig, TimeIntervalConfig, TimestampConfig, VideoConfig, CONFIG_PATH,
 };
 use crate::web::state::AppState;
 use axum::{extract::State, http::StatusCode, response::Json};
@@ -54,6 +54,7 @@ pub struct ProcessingConfigUpdate {
     pub brightness: Option<BrightnessConfig>,
     pub head_pose: Option<HeadPoseConfig>,
     pub sunglasses: Option<SunglassesConfig>,
+    pub obstruction: Option<ObstructionConfig>,
     pub eye_filter: Option<EyeFilterConfig>,
     pub output: Option<OutputConfig>,
     pub alignment: Option<AlignmentConfig>,
@@ -178,6 +179,15 @@ fn validate_processing_config(proc: &ProcessingConfigUpdate) -> Result<(), Valid
             return Err(ValidationError::new(
                 "processing.sunglasses.max_probability",
                 format!("must be between 0.0 and 1.0, got {}", sg.max_probability),
+            ));
+        }
+    }
+
+    if let Some(ref ob) = proc.obstruction {
+        if ob.validate().is_err() {
+            return Err(ValidationError::new(
+                "processing.obstruction.max_covered",
+                format!("must be between 0.0 and 1.0, got {}", ob.max_covered),
             ));
         }
     }
@@ -326,6 +336,9 @@ pub async fn update_config(
             }
             if let Some(v) = proc.sunglasses {
                 config.processing.sunglasses = v;
+            }
+            if let Some(v) = proc.obstruction {
+                config.processing.obstruction = v;
             }
             if let Some(v) = proc.eye_filter {
                 config.processing.eye_filter = v;

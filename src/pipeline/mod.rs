@@ -107,9 +107,10 @@ impl Pipeline {
     /// 6. SunglassesStep - Filter photos with sunglasses (if enabled)
     /// 7. BlurStep - Filter blurry images using gradient magnitude (if enabled)
     /// 8. LandmarksStep - Detect 68 facial landmarks (always)
-    /// 9. EyeFilterStep - Filter closed eyes (if enabled)
-    /// 10. AlignmentStep - Align face based on eye positions and resize to final output (always)
-    /// 11. TimestampStep - Overlay date on image (if enabled)
+    /// 9. ObstructionStep - Filter faces hidden by something (if enabled)
+    /// 10. EyeFilterStep - Filter closed eyes (if enabled)
+    /// 11. AlignmentStep - Align face based on eye positions and resize to final output (always)
+    /// 12. TimestampStep - Overlay date on image (if enabled)
     pub fn with_steps_from_config(config: &Config) -> Self {
         use steps::*;
 
@@ -149,6 +150,11 @@ impl Pipeline {
         // Core: Always detect landmarks (required for alignment)
         pipeline.add_step(Box::new(LandmarksStep));
 
+        // Optional: Obstructed faces (requires landmarks)
+        if config.processing.obstruction.enabled {
+            pipeline.add_step(Box::new(ObstructionStep));
+        }
+
         // Optional: Eye filter (requires landmarks)
         if config.processing.eye_filter.enabled {
             pipeline.add_step(Box::new(EyeFilterStep));
@@ -179,6 +185,7 @@ impl Pipeline {
         pipeline.add_step(Box::new(SunglassesStep));
         pipeline.add_step(Box::new(BlurStep));
         pipeline.add_step(Box::new(LandmarksStep));
+        pipeline.add_step(Box::new(ObstructionStep));
         pipeline.add_step(Box::new(EyeFilterStep));
         pipeline.add_step(Box::new(AlignmentStep));
         pipeline.add_step(Box::new(TimestampStep));
@@ -398,6 +405,7 @@ mod tests {
         config.processing.brightness.enabled = false;
         config.processing.head_pose.enabled = false;
         config.processing.sunglasses.enabled = false;
+        config.processing.obstruction.enabled = false;
         config.processing.eye_filter.enabled = false;
         config.processing.timestamp.enabled = false;
 
@@ -420,6 +428,7 @@ mod tests {
         config.processing.brightness.enabled = false;
         config.processing.head_pose.enabled = false;
         config.processing.sunglasses.enabled = false;
+        config.processing.obstruction.enabled = false;
         config.processing.eye_filter.enabled = true;
 
         let pipeline = Pipeline::with_steps_from_config(&config);

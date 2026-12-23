@@ -75,6 +75,9 @@ RUN mkdir -p models && \
     curl -fsSL -o models/ocec_s.onnx \
         https://github.com/PINTO0309/OCEC/releases/download/onnx/ocec_s.onnx && \
     echo "9a346a08b256ad70725044cd2aa582858e108c6f45d42a9c3415afc604ba9b64  models/ocec_s.onnx" | sha256sum -c && \
+    curl -fsSL -o models/segformer_b0.onnx \
+        https://github.com/yakhyo/face-parsing/releases/download/weights/segformer_b0.onnx && \
+    echo "4054872cbc2e7a3c3c7249ecc5339ea3ee0781df20bf6a9210ba2cd26d42c04a  models/segformer_b0.onnx" | sha256sum -c && \
     curl -fsSL -o /tmp/shape_predictor.dat.bz2 \
         https://dlib.net/files/shape_predictor_68_face_landmarks.dat.bz2 && \
     echo "7d6637b8f34ddb0c1363e09a4628acb34314019ec3566fd66b80c04dda6980f5  /tmp/shape_predictor.dat.bz2" | sha256sum -c && \

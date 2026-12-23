@@ -16,6 +16,10 @@ use tokio::task;
 /// Dlib expects upright faces and misplaces the eyes on strongly tilted heads.
 const MAX_UPRIGHT_ROLL: f32 = 10.0;
 
+/// Maximum difference, in degrees, between the tilt of the eye line and the tilt of the
+/// head. The two are measured independently, so a larger one means misplaced eyes.
+const MAX_TILT_DIFFERENCE: f32 = 12.0;
+
 /// Detects facial landmarks using dlib.
 ///
 /// This step:
@@ -121,6 +125,26 @@ impl ProcessingStep for LandmarksStep {
             }
         };
 
+        // The alignment relies on the eyes, so check their position with the head pose
+        let head_roll = ctx
+            .get_computed(computed_keys::HEAD_POSE)
+            .and_then(|v| v.as_head_pose())
+            .map(|pose| pose.roll);
+        if let Some(roll) = head_roll {
+            let difference = tilt_difference(&landmarks, roll);
+            tracing::debug!("Asset {} tilt difference: {:.1}", ctx.asset_id, difference);
+            if difference > MAX_TILT_DIFFERENCE {
+                return StepOutcome::Skip {
+                    ctx,
+                    reason: "eyes_misplaced".to_string(),
+                    detail: Some(format!(
+                        "the eye line is {:.0}° off the tilt of the head",
+                        difference
+                    )),
+                };
+            }
+        }
+
         // Store landmarks
         ctx.set_computed(
             computed_keys::LANDMARKS,
@@ -131,6 +155,15 @@ impl ProcessingStep for LandmarksStep {
 
         StepOutcome::Continue(ctx)
     }
+}
+
+/// Difference in degrees between the tilt of the eye line and the roll of the head.
+fn tilt_difference(landmarks: &Landmarks, roll: f32) -> f32 {
+    let left = landmarks.left_eye_center();
+    let right = landmarks.right_eye_center();
+    let eye_line = (right.y - left.y).atan2(right.x - left.x).to_degrees();
+    // Keep the difference between -180 and 180
+    ((eye_line - roll + 180.0).rem_euclid(360.0) - 180.0).abs()
 }
 
 /// Rotate a point clockwise around a center (angle in radians).
@@ -172,6 +205,16 @@ mod tests {
             }
             other => panic!("Expected Error, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_tilt_difference() {
+        // Eyes on a line going down to the right by 45 degrees
+        let mut points = vec![Point::new(0.0, 0.0); 68];
+        points[42..48].fill(Point::new(10.0, 10.0));
+        let landmarks = Landmarks::new(points).unwrap();
+        assert!((tilt_difference(&landmarks, 40.0) - 5.0).abs() < 0.01);
+        assert!((tilt_difference(&landmarks, -170.0) - 145.0).abs() < 0.01);
     }
 
     #[test]

@@ -25,6 +25,7 @@ mod types;
 pub use crop_utils::{crop_face_with_intermediate, CropRegion, CropResult, PaddingEdges};
 pub use debug_utils::{draw_simple_text, face_rect_pixels};
 pub use orientation::load_image_with_orientation;
+pub use quality::QualityMetrics;
 pub use thumbnail::Thumbnail;
 pub use traits::*;
 pub use types::*;
@@ -48,8 +49,8 @@ pub enum PipelineResult {
         asset_id: String,
         /// Timestamp for file naming.
         timestamp: String,
-        /// Quality score between 0 and 1.
-        quality: f32,
+        /// Measures used to choose the best photos.
+        metrics: QualityMetrics,
         /// Tiny version of the photo, to recognize copies.
         thumbnail: Option<Thumbnail>,
         /// Debug images if keep_intermediates was enabled.
@@ -301,7 +302,7 @@ impl Pipeline {
         }
 
         // All steps completed successfully
-        let quality = quality::quality_score(&ctx);
+        let metrics = QualityMetrics::from_context(&ctx);
         let thumbnail = ctx
             .get_computed(computed_keys::THUMBNAIL)
             .and_then(|v| v.as_thumbnail())
@@ -328,7 +329,7 @@ impl Pipeline {
             image: final_image,
             asset_id,
             timestamp,
-            quality,
+            metrics,
             thumbnail,
             debug_images,
         }

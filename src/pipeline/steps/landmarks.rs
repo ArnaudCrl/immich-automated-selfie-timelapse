@@ -1,31 +1,45 @@
 //! Facial landmark detection step.
 //!
-//! Uses dlib to detect 68 facial landmarks for alignment and eye filtering.
+//! Uses the MediaPipe face mesh to locate the 68 facial landmarks needed by the next steps.
 
+use super::alignment::{apply_affine_transform, square_crop_transform};
 use crate::config::Config;
-use crate::models::DlibLandmarks;
+use crate::models::FaceMesh;
 use crate::pipeline::{
     computed_keys, ComputedValue, Landmarks, PipelineContext, Point, ProcessingStep, StepOutcome,
 };
 use async_trait::async_trait;
-use image::Rgb;
-use imageproc::geometric_transformations::{rotate, Interpolation};
-use tokio::task;
+use image::DynamicImage;
 
-/// Head tilt, in degrees, above which the face is straightened before detection.
-/// Dlib expects upright faces and misplaces the eyes on strongly tilted heads.
-const MAX_UPRIGHT_ROLL: f32 = 10.0;
+/// Size of the image given to the model, relative to the face found by Immich.
+/// Faces are missed when they are too small in the image.
+const FACE_MARGIN: f32 = 1.3;
+/// Same, relative to the face found by a first detection. This is the value used by MediaPipe.
+const MESH_MARGIN: f32 = 1.5;
 
 /// Maximum difference, in degrees, between the tilt of the eye line and the tilt of the
 /// head. The two are measured independently, so a larger one means misplaced eyes.
 const MAX_TILT_DIFFERENCE: f32 = 12.0;
 
-/// Detects facial landmarks using dlib.
+/// Points of the face mesh corresponding to the 68 landmarks.
+#[rustfmt::skip]
+const MESH_POINTS: [usize; 68] = [
+    // Outline of the face, from one ear to the other through the chin
+    127, 234, 93, 132, 58, 136, 150, 176, 152, 400, 379, 365, 288, 361, 323, 454, 356,
+    // Eyebrows
+    70, 63, 105, 66, 107, 336, 296, 334, 293, 300,
+    // Nose
+    168, 197, 5, 4, 75, 97, 2, 326, 305,
+    // Eyes
+    33, 160, 158, 133, 153, 144, 362, 385, 387, 263, 373, 380,
+    // Mouth
+    61, 39, 37, 0, 267, 269, 291, 405, 314, 17, 84, 181, 78, 82, 13, 312, 308, 317, 14, 87,
+];
+
+/// Detects facial landmarks.
 ///
-/// This step:
-/// 1. Straightens tilted faces, using the head pose when available
-/// 2. Uses dlib to detect 68 landmarks
-/// 3. Stores Landmarks in ctx.computed["landmarks"]
+/// The model expects an upright face, so a first detection is made with the face found by
+/// Immich and the head pose, and a second one with the more precise position it gives.
 pub struct LandmarksStep;
 
 #[async_trait]
@@ -44,92 +58,52 @@ impl ProcessingStep for LandmarksStep {
             Ok(img) => img,
             Err(e) => return StepOutcome::Error { ctx, error: e },
         };
+        let head_roll = ctx
+            .get_computed(computed_keys::HEAD_POSE)
+            .and_then(|v| v.as_head_pose())
+            .map(|pose| pose.roll);
+        let (center, size) = match ctx
+            .get_computed(computed_keys::FACE_RECT)
+            .and_then(|v| v.as_face_rect())
+        {
+            Some(rect) => (
+                rect.center(),
+                (rect.x2 - rect.x1).max(rect.y2 - rect.y1) * FACE_MARGIN,
+            ),
+            None => {
+                let (width, height) = (image.width() as f32, image.height() as f32);
+                (Point::new(width / 2.0, height / 2.0), width.max(height))
+            }
+        };
+        let area = FaceArea {
+            center,
+            size,
+            angle: head_roll.unwrap_or(0.0).to_radians(),
+        };
 
-        // Get the global landmark predictor (loaded once, reused for all images)
-        let dlib = match DlibLandmarks::global() {
-            Ok(d) => d,
-            Err(e) => {
-                // If model isn't available, skip this step with a warning
-                tracing::warn!("Dlib landmarks model not available: {}", e);
+        let detected = FaceMesh::global()
+            .and_then(|model| detect_twice(model, image, area))
+            .map_err(|e| e.to_string());
+        let landmarks = match detected {
+            Ok(Some(landmarks)) => landmarks,
+            Ok(None) => {
                 return StepOutcome::Skip {
                     ctx,
                     reason: "landmarks_failed".to_string(),
-                    detail: Some(e.to_string()),
-                };
+                    detail: Some("no face found".to_string()),
+                }
             }
-        };
-
-        // Convert to RGB for dlib
-        let mut rgb = image.to_rgb8();
-        let (width, height) = (rgb.width() as usize, rgb.height() as usize);
-        // Get the face rectangle if available
-        let face_rect: Option<(i64, i64, i64, i64)> = ctx
-            .get_computed(computed_keys::FACE_RECT)
-            .and_then(|v| v.as_face_rect())
-            .map(|r| (r.x1 as i64, r.y1 as i64, r.x2 as i64, r.y2 as i64));
-
-        // Turn the face upright around its center
-        let center = match face_rect {
-            Some((x1, y1, x2, y2)) => Point::new((x1 + x2) as f32 / 2.0, (y1 + y2) as f32 / 2.0),
-            None => Point::new(width as f32 / 2.0, height as f32 / 2.0),
-        };
-        let straightening = ctx
-            .get_computed(computed_keys::HEAD_POSE)
-            .and_then(|v| v.as_head_pose())
-            .filter(|pose| pose.roll.abs() > MAX_UPRIGHT_ROLL)
-            .map(|pose| -pose.roll.to_radians());
-        if let Some(angle) = straightening {
-            rgb = rotate(
-                &rgb,
-                (center.x, center.y),
-                angle,
-                Interpolation::Bilinear,
-                Rgb([0, 0, 0]),
-            );
-        }
-        let pixels = rgb.into_raw();
-
-        // Run dlib operations in a blocking thread to avoid dropping in async context
-        let landmarks_result = task::spawn_blocking(move || -> Result<Landmarks, String> {
-            let landmarks = dlib
-                .detect_landmarks(width, height, &pixels, face_rect)
-                .map_err(|e| e.to_string())?;
-            match straightening {
-                // Back to the coordinates of the original image
-                Some(angle) => Landmarks::new(
-                    landmarks
-                        .points()
-                        .iter()
-                        .map(|point| rotate_point(*point, center, -angle))
-                        .collect(),
-                ),
-                None => Ok(landmarks),
-            }
-        })
-        .await;
-
-        let landmarks = match landmarks_result {
-            Ok(Ok(l)) => l,
-            Ok(Err(e)) => {
+            Err(e) => {
+                tracing::warn!("Landmark detection failed: {}", e);
                 return StepOutcome::Skip {
                     ctx,
                     reason: "landmarks_failed".to_string(),
                     detail: Some(e),
                 };
             }
-            Err(e) => {
-                return StepOutcome::Error {
-                    ctx,
-                    error: format!("Landmark detection task failed: {}", e),
-                };
-            }
         };
 
         // The alignment relies on the eyes, so check their position with the head pose
-        let head_roll = ctx
-            .get_computed(computed_keys::HEAD_POSE)
-            .and_then(|v| v.as_head_pose())
-            .map(|pose| pose.roll);
         if let Some(roll) = head_roll {
             let difference = tilt_difference(&landmarks, roll);
             tracing::debug!("Asset {} tilt difference: {:.1}", ctx.asset_id, difference);
@@ -157,6 +131,84 @@ impl ProcessingStep for LandmarksStep {
     }
 }
 
+/// Square area of an image containing a face.
+#[derive(Debug, Clone, Copy)]
+struct FaceArea {
+    center: Point,
+    size: f32,
+    /// Tilt of the face, clockwise in radians.
+    angle: f32,
+}
+
+/// Detect the landmarks in an area, then again in the area of the face that was found.
+fn detect_twice(
+    model: &FaceMesh,
+    image: &DynamicImage,
+    area: FaceArea,
+) -> crate::error::Result<Option<Landmarks>> {
+    let Some(mesh) = detect(model, image, area)? else {
+        return Ok(None);
+    };
+    let Some(mesh) = detect(model, image, face_area(&mesh))? else {
+        return Ok(None);
+    };
+    to_landmarks(&mesh)
+        .map(Some)
+        .map_err(crate::error::Error::Model)
+}
+
+/// Points of the face mesh in the coordinates of the image, or `None` without a face.
+fn detect(
+    model: &FaceMesh,
+    image: &DynamicImage,
+    area: FaceArea,
+) -> crate::error::Result<Option<Vec<Point>>> {
+    let transform = square_crop_transform(area.center, area.size, area.angle, FaceMesh::INPUT_SIZE);
+    let Some(inverse) = transform.inverse() else {
+        return Ok(None);
+    };
+    let face = apply_affine_transform(image, &transform, FaceMesh::INPUT_SIZE);
+    let mesh = model.detect(&face.to_rgb8())?;
+    if !mesh.is_face() {
+        return Ok(None);
+    }
+    let points = mesh.points.iter().map(|p| {
+        let (x, y) = inverse.transform_point(p.x, p.y);
+        Point::new(x, y)
+    });
+    Ok(Some(points.collect()))
+}
+
+/// Area of a face, turned like the line between its eyes.
+fn face_area(mesh: &[Point]) -> FaceArea {
+    let middle = |a: usize, b: usize| {
+        Point::new((mesh[a].x + mesh[b].x) / 2.0, (mesh[a].y + mesh[b].y) / 2.0)
+    };
+    let (left, right) = (middle(33, 133), middle(362, 263));
+    let angle = (right.y - left.y).atan2(right.x - left.x);
+    let (sin, cos) = angle.sin_cos();
+
+    let range = |value: &dyn Fn(&Point) -> f32| {
+        mesh.iter()
+            .map(value)
+            .fold((f32::MAX, f32::MIN), |(min, max), v| {
+                (min.min(v), max.max(v))
+            })
+    };
+    let (min_along, max_along) = range(&|p| p.x * cos + p.y * sin);
+    let (min_down, max_down) = range(&|p| p.y * cos - p.x * sin);
+    let (along, down) = ((min_along + max_along) / 2.0, (min_down + max_down) / 2.0);
+    FaceArea {
+        center: Point::new(along * cos - down * sin, along * sin + down * cos),
+        size: (max_along - min_along).max(max_down - min_down) * MESH_MARGIN,
+        angle,
+    }
+}
+
+fn to_landmarks(mesh: &[Point]) -> Result<Landmarks, String> {
+    Landmarks::new(MESH_POINTS.iter().map(|i| mesh[*i]).collect())
+}
+
 /// Difference in degrees between the tilt of the eye line and the roll of the head.
 fn tilt_difference(landmarks: &Landmarks, roll: f32) -> f32 {
     let left = landmarks.left_eye_center();
@@ -164,16 +216,6 @@ fn tilt_difference(landmarks: &Landmarks, roll: f32) -> f32 {
     let eye_line = (right.y - left.y).atan2(right.x - left.x).to_degrees();
     // Keep the difference between -180 and 180
     ((eye_line - roll + 180.0).rem_euclid(360.0) - 180.0).abs()
-}
-
-/// Rotate a point clockwise around a center (angle in radians).
-fn rotate_point(point: Point, center: Point, angle: f32) -> Point {
-    let (sin, cos) = angle.sin_cos();
-    let (dx, dy) = (point.x - center.x, point.y - center.y);
-    Point::new(
-        center.x + dx * cos - dy * sin,
-        center.y + dx * sin + dy * cos,
-    )
 }
 
 #[cfg(test)]
@@ -218,26 +260,19 @@ mod tests {
     }
 
     #[test]
-    fn test_rotate_point_matches_image_rotation() {
-        let mut image = image::RgbImage::new(100, 100);
-        for (x, y) in [(69, 40), (70, 40), (71, 40), (70, 39), (70, 41)] {
-            image.put_pixel(x, y, Rgb([255, 255, 255]));
-        }
-        let center = Point::new(50.0, 50.0);
-        let angle = 0.6;
-        let rotated = rotate(
-            &image,
-            (center.x, center.y),
-            angle,
-            Interpolation::Bilinear,
-            Rgb([0, 0, 0]),
-        );
+    fn test_face_area_follows_the_tilt_of_the_eyes() {
+        // A face 40 pixels wide and 60 pixels high, turned by 90 degrees around (100, 50)
+        let mut mesh = vec![Point::new(100.0, 50.0); 478];
+        mesh[33] = Point::new(100.0, 30.0);
+        mesh[133] = Point::new(100.0, 40.0);
+        mesh[362] = Point::new(100.0, 60.0);
+        mesh[263] = Point::new(100.0, 70.0);
+        mesh[10] = Point::new(130.0, 50.0);
+        mesh[152] = Point::new(70.0, 50.0);
 
-        let point = rotate_point(Point::new(70.0, 40.0), center, angle);
-        let pixel = rotated.get_pixel(point.x.round() as u32, point.y.round() as u32);
-        assert!(pixel[0] > 100);
-
-        let back = rotate_point(point, center, -angle);
-        assert!((back.x - 70.0).abs() < 0.01 && (back.y - 40.0).abs() < 0.01);
+        let area = face_area(&mesh);
+        assert!((area.angle.to_degrees() - 90.0).abs() < 0.01);
+        assert!((area.center.x - 100.0).abs() < 0.01 && (area.center.y - 50.0).abs() < 0.01);
+        assert!((area.size - 60.0 * MESH_MARGIN).abs() < 0.01);
     }
 }

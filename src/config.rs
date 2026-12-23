@@ -362,7 +362,7 @@ impl Default for ObstructionConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            max_covered: 0.04,
+            max_covered: 0.025,
         }
     }
 }

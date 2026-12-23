@@ -232,6 +232,22 @@ impl AffineMatrix {
         }
     }
 
+    /// The opposite transformation, or `None` if it does not exist.
+    pub(super) fn inverse(&self) -> Option<AffineMatrix> {
+        let det = self.a * self.e - self.b * self.d;
+        if det.abs() < 1e-10 {
+            return None;
+        }
+        Some(AffineMatrix {
+            a: self.e / det,
+            b: -self.b / det,
+            c: (self.b * self.f - self.e * self.c) / det,
+            d: -self.d / det,
+            e: self.a / det,
+            f: (self.d * self.c - self.a * self.f) / det,
+        })
+    }
+
     /// Transform a point using this matrix.
     pub(super) fn transform_point(&self, x: f32, y: f32) -> (f32, f32) {
         (
@@ -239,6 +255,20 @@ impl AffineMatrix {
             self.d * x + self.e * y + self.f,
         )
     }
+}
+
+/// Transformation that extracts a square area turned clockwise by `angle` radians.
+pub(super) fn square_crop_transform(
+    center: Point,
+    size: f32,
+    angle: f32,
+    output_size: u32,
+) -> AffineMatrix {
+    let output_size = output_size as f32;
+    AffineMatrix::translation(output_size / 2.0, output_size / 2.0)
+        .compose(&AffineMatrix::scale(output_size / size))
+        .compose(&AffineMatrix::rotation(-angle))
+        .compose(&AffineMatrix::translation(-center.x, -center.y))
 }
 
 /// Calculate the affine transformation matrix to align eyes at desired positions.
@@ -321,25 +351,15 @@ pub(super) fn apply_affine_transform(
     };
 
     // We need the inverse transform to do inverse mapping
-    // For an affine transform, the inverse can be computed analytically
-    let det = transform.a * transform.e - transform.b * transform.d;
-    if det.abs() < 1e-10 {
+    let Some(inv_transform) = transform.inverse() else {
         // Degenerate transform, return black image
         return DynamicImage::ImageRgb8(RgbImage::new(output_size, output_size));
-    }
-
-    let inv_det = 1.0 / det;
-    let inv_transform = AffineMatrix {
-        a: transform.e * inv_det,
-        b: -transform.b * inv_det,
-        c: (transform.b * transform.f - transform.e * transform.c) * inv_det,
-        d: -transform.d * inv_det,
-        e: transform.a * inv_det,
-        f: (transform.d * transform.c - transform.a * transform.f) * inv_det,
     };
 
     // Source pixels covered by one output pixel, along each axis
-    let reduction = inv_det.abs().sqrt();
+    let reduction = (inv_transform.a * inv_transform.e - inv_transform.b * inv_transform.d)
+        .abs()
+        .sqrt();
     let samples = (reduction.ceil() as u32).clamp(1, MAX_SAMPLES_PER_AXIS);
 
     let output = RgbImage::from_fn(output_size, output_size, |x, y| {
@@ -464,6 +484,20 @@ mod tests {
         DynamicImage::ImageRgb8(RgbImage::from_fn(size, size, |x, y| {
             Rgb([(x * 2) as u8, (y * 2) as u8, 100])
         }))
+    }
+
+    #[test]
+    fn test_square_crop_transform() {
+        let transform = square_crop_transform(Point::new(50.0, 40.0), 20.0, 0.5, 200);
+        let (x, y) = transform.transform_point(50.0, 40.0);
+        assert!((x - 100.0).abs() < 0.01 && (y - 100.0).abs() < 0.01);
+        // A line tilted by the same angle becomes horizontal
+        let (sin, cos) = 0.5f32.sin_cos();
+        let (x, y) = transform.transform_point(50.0 + 10.0 * cos, 40.0 + 10.0 * sin);
+        assert!((x - 200.0).abs() < 0.01 && (y - 100.0).abs() < 0.01);
+
+        let (x, y) = transform.inverse().unwrap().transform_point(200.0, 100.0);
+        assert!((x - 50.0 - 10.0 * cos).abs() < 0.01 && (y - 40.0 - 10.0 * sin).abs() < 0.01);
     }
 
     #[test]

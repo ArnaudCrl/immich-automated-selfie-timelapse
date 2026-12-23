@@ -8,6 +8,7 @@
 
 use crate::error::{Error, Result};
 use crate::models::load_session;
+use crate::pipeline::Point;
 use image::RgbImage;
 use ort::session::Session;
 use std::path::Path;
@@ -56,8 +57,8 @@ impl FaceMesh {
             .map_err(|e| Error::Model(e.to_string()))
     }
 
-    /// How closed the eyes are, from 0 (wide open) to 1, in an image of an upright face.
-    pub fn eyes_closed(&self, face: &RgbImage) -> Result<f32> {
+    /// Find the points of an upright face.
+    pub fn detect(&self, face: &RgbImage) -> Result<Mesh> {
         let size = Self::INPUT_SIZE as usize;
         if face.dimensions() != (Self::INPUT_SIZE, Self::INPUT_SIZE) {
             return Err(Error::Model(format!(
@@ -71,17 +72,35 @@ impl FaceMesh {
             .iter()
             .map(|v| f32::from(*v) / 255.0)
             .collect();
-        let points = run(&self.mesh, vec![1, size, size, 3], pixels)?;
-        if points.len() < POINT_COUNT * 3 {
-            return Err(Error::Model("Unexpected face mesh output".to_string()));
-        }
+        let outputs = run(&self.mesh, vec![1, size, size, 3], pixels)?;
+        // Each point has 3 coordinates
+        let (points, presence) = match outputs.as_slice() {
+            [points, presence, ..] if points.len() == POINT_COUNT * 3 && !presence.is_empty() => {
+                (points, presence[0])
+            }
+            _ => return Err(Error::Model("Unexpected face mesh output".to_string())),
+        };
+        Ok(Mesh {
+            points: points
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|[x, y, _]| Point::new(*x, *y))
+                .collect(),
+            presence,
+        })
+    }
 
+    /// How closed the eyes are, from 0 (wide open) to 1, in an image of an upright face.
+    pub fn eyes_closed(&self, face: &RgbImage) -> Result<f32> {
+        let mesh = self.detect(face)?;
         let coordinates: Vec<f32> = EXPRESSION_POINTS
             .iter()
-            .flat_map(|i| [points[i * 3], points[i * 3 + 1]])
+            .flat_map(|i| [mesh.points[*i].x, mesh.points[*i].y])
             .collect();
         let shape = vec![1, EXPRESSION_POINTS.len(), 2];
-        let expressions = run(&self.expressions, shape, coordinates)?;
+        let outputs = run(&self.expressions, shape, coordinates)?;
+        let expressions = outputs.first().map(Vec::as_slice).unwrap_or_default();
         match (expressions.get(BLINK[0]), expressions.get(BLINK[1])) {
             (Some(left), Some(right)) => Ok((left + right) / 2.0),
             _ => Err(Error::Model(
@@ -91,8 +110,22 @@ impl FaceMesh {
     }
 }
 
-/// Run a model with a single input and return its first output.
-fn run(session: &Mutex<Session>, shape: Vec<usize>, input: Vec<f32>) -> Result<Vec<f32>> {
+/// Points of a face, in the coordinates of the image given to the model.
+pub struct Mesh {
+    pub points: Vec<Point>,
+    /// Positive when the image contains a face (log-odds).
+    presence: f32,
+}
+
+impl Mesh {
+    /// Whether the image contains a face. The points are meaningless otherwise.
+    pub fn is_face(&self) -> bool {
+        self.presence > 0.0
+    }
+}
+
+/// Run a model with a single input and return its outputs.
+fn run(session: &Mutex<Session>, shape: Vec<usize>, input: Vec<f32>) -> Result<Vec<Vec<f32>>> {
     let tensor = ort::value::Tensor::from_array((shape, input))
         .map_err(|e| Error::Model(format!("Failed to create input tensor: {}", e)))?;
     let mut session = session
@@ -101,8 +134,12 @@ fn run(session: &Mutex<Session>, shape: Vec<usize>, input: Vec<f32>) -> Result<V
     let outputs = session
         .run(ort::inputs![tensor])
         .map_err(|e| Error::Model(format!("Face mesh inference failed: {}", e)))?;
-    let (_shape, data) = outputs[0]
-        .try_extract_tensor::<f32>()
-        .map_err(|e| Error::Model(format!("Failed to extract output tensor: {}", e)))?;
-    Ok(data.to_vec())
+    (0..outputs.len())
+        .map(|i| {
+            outputs[i]
+                .try_extract_tensor::<f32>()
+                .map(|(_shape, data)| data.to_vec())
+                .map_err(|e| Error::Model(format!("Failed to extract output tensor: {}", e)))
+        })
+        .collect()
 }

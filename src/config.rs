@@ -633,7 +633,7 @@ impl Default for TimeIntervalConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            max_photos: 5,
+            max_photos: 2,
             time_range: TimeRange::Day,
         }
     }

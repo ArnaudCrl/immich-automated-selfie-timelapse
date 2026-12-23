@@ -17,6 +17,7 @@ Use Immich's built-in face recognition to find all photos of a person, then runs
 - **Face detection & cropping** - Uses Immich's face recognition metadata to locate and crop faces automatically
 - **Face alignment** - Aligns all photos based on eye positions for a stable, smooth timelapse
 - **Head pose filtering** - Skips non-front-facing photos using an ONNX deep learning model (DMHead)
+- **Sunglasses detection** - Skips photos where the person is wearing sunglasses (SGC)
 - **Blink detection** - Filters out photos where eyes are closed using Eye Aspect Ratio analysis
 - **Blur detection** - Discards blurry photos using gradient magnitude analysis (Sobel operator)
 - **Brightness filtering** - Removes photos that are too dark or overexposed

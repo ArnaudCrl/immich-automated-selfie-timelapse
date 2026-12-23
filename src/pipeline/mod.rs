@@ -104,11 +104,12 @@ impl Pipeline {
     /// 3. CropAndResizeStep - Extract face region with padding and resize to output size (always)
     /// 4. BrightnessStep - Filter by luminance on face region within cropped image (if enabled)
     /// 5. HeadPoseStep - Filter non-frontal faces (if enabled)
-    /// 6. BlurStep - Filter blurry images using gradient magnitude (if enabled)
-    /// 7. LandmarksStep - Detect 68 facial landmarks (always)
-    /// 8. EyeFilterStep - Filter closed eyes by EAR (if enabled)
-    /// 9. AlignmentStep - Align face based on eye positions and resize to final output (always)
-    /// 10. TimestampStep - Overlay date on image (if enabled)
+    /// 6. SunglassesStep - Filter photos with sunglasses (if enabled)
+    /// 7. BlurStep - Filter blurry images using gradient magnitude (if enabled)
+    /// 8. LandmarksStep - Detect 68 facial landmarks (always)
+    /// 9. EyeFilterStep - Filter closed eyes by EAR (if enabled)
+    /// 10. AlignmentStep - Align face based on eye positions and resize to final output (always)
+    /// 11. TimestampStep - Overlay date on image (if enabled)
     pub fn with_steps_from_config(config: &Config) -> Self {
         use steps::*;
 
@@ -133,6 +134,11 @@ impl Pipeline {
         // Optional: Head pose validation
         if config.processing.head_pose.enabled {
             pipeline.add_step(Box::new(HeadPoseStep));
+        }
+
+        // Optional: Sunglasses detection
+        if config.processing.sunglasses.enabled {
+            pipeline.add_step(Box::new(SunglassesStep));
         }
 
         // Optional: Blur detection
@@ -170,6 +176,7 @@ impl Pipeline {
         pipeline.add_step(Box::new(CropAndResizeStep));
         pipeline.add_step(Box::new(BrightnessStep));
         pipeline.add_step(Box::new(HeadPoseStep));
+        pipeline.add_step(Box::new(SunglassesStep));
         pipeline.add_step(Box::new(BlurStep));
         pipeline.add_step(Box::new(LandmarksStep));
         pipeline.add_step(Box::new(EyeFilterStep));
@@ -390,6 +397,7 @@ mod tests {
         config.processing.blur.enabled = false;
         config.processing.brightness.enabled = false;
         config.processing.head_pose.enabled = false;
+        config.processing.sunglasses.enabled = false;
         config.processing.eye_filter.enabled = false;
         config.processing.timestamp.enabled = false;
 
@@ -411,6 +419,7 @@ mod tests {
         config.processing.blur.enabled = false;
         config.processing.brightness.enabled = false;
         config.processing.head_pose.enabled = false;
+        config.processing.sunglasses.enabled = false;
         config.processing.eye_filter.enabled = true;
 
         let pipeline = Pipeline::with_steps_from_config(&config);

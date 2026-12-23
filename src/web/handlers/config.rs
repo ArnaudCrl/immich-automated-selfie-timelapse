@@ -3,7 +3,7 @@
 use crate::config::{
     AlignmentConfig, BlurConfig, BrightnessConfig, BurstConfig, CropConfig, EyeFilterConfig,
     FaceResolutionConfig, HeadPoseConfig, ObstructionConfig, OutputConfig, ProcessingConfig,
-    SunglassesConfig, TimeIntervalConfig, TimestampConfig, VideoConfig, CONFIG_PATH,
+    QualityConfig, SunglassesConfig, TimeIntervalConfig, TimestampConfig, VideoConfig, CONFIG_PATH,
 };
 use crate::web::state::AppState;
 use axum::{extract::State, http::StatusCode, response::Json};
@@ -61,6 +61,7 @@ pub struct ProcessingConfigUpdate {
     pub timestamp: Option<TimestampConfig>,
     pub time_interval: Option<TimeIntervalConfig>,
     pub burst: Option<BurstConfig>,
+    pub quality: Option<QualityConfig>,
 }
 
 /// Video configuration update fields.
@@ -179,6 +180,15 @@ fn validate_processing_config(proc: &ProcessingConfigUpdate) -> Result<(), Valid
             return Err(ValidationError::new(
                 "processing.sunglasses.max_probability",
                 format!("must be between 0.0 and 1.0, got {}", sg.max_probability),
+            ));
+        }
+    }
+
+    if let Some(ref q) = proc.quality {
+        if q.validate().is_err() {
+            return Err(ValidationError::new(
+                "processing.quality.min_score",
+                format!("must be between 0.0 and 1.0, got {}", q.min_score),
             ));
         }
     }
@@ -336,6 +346,9 @@ pub async fn update_config(
             }
             if let Some(v) = proc.sunglasses {
                 config.processing.sunglasses = v;
+            }
+            if let Some(v) = proc.quality {
+                config.processing.quality = v;
             }
             if let Some(v) = proc.obstruction {
                 config.processing.obstruction = v;

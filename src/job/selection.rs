@@ -3,8 +3,8 @@
 //! Runs once all photos are processed, so the choice does not depend on
 //! the order in which the workers finish.
 
-use crate::config::{BurstConfig, TimeIntervalConfig, TimeRange};
-use crate::pipeline::Thumbnail;
+use crate::config::{BurstConfig, QualityConfig, TimeIntervalConfig, TimeRange};
+use crate::pipeline::{QualityMetrics, Thumbnail};
 use chrono::{DateTime, NaiveDate};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -18,7 +18,8 @@ pub struct Candidate {
     pub path: PathBuf,
     /// Marked as favorite in Immich.
     pub favorite: bool,
-    /// Quality score between 0 and 1.
+    pub metrics: QualityMetrics,
+    /// Quality score between 0 and 1, set by `score_photos`.
     pub quality: f32,
     /// Tiny version of the photo, to recognize copies.
     pub thumbnail: Option<Thumbnail>,
@@ -31,12 +32,37 @@ pub struct Rejected {
     pub reason: &'static str,
 }
 
+/// Number of photos needed to estimate the usual pitch of a person.
+const MIN_PHOTOS_FOR_PITCH: usize = 10;
+
+/// Compute the quality score of each photo.
+///
+/// The pitch is compared to the usual one of the person, which depends on the shape
+/// of the face and is often a few degrees away from 0.
+pub fn score_photos(candidates: &mut [Candidate]) {
+    let mut pitches: Vec<f32> = candidates
+        .iter()
+        .filter_map(|c| c.metrics.pose.map(|(_, pitch)| pitch))
+        .collect();
+    let neutral_pitch = if pitches.len() >= MIN_PHOTOS_FOR_PITCH {
+        pitches.sort_by(f32::total_cmp);
+        pitches[pitches.len() / 2]
+    } else {
+        0.0
+    };
+    for candidate in candidates {
+        candidate.quality = candidate.metrics.score(neutral_pitch);
+    }
+}
+
 /// Choose which photos to leave out.
 ///
-/// Copies of the same photo are removed first. Bursts are then reduced to a single photo, and the limit per day/week/month
+/// Copies of the same photo are removed first. Bursts are then reduced to a single photo,
+/// photos with a low quality are removed, and the limit per day/week/month
 /// applies to the remaining ones. Favorites come first, then the highest quality.
 pub fn reject_extra_photos(
     mut candidates: Vec<Candidate>,
+    quality: &QualityConfig,
     burst: &BurstConfig,
     interval: &TimeIntervalConfig,
 ) -> Vec<Rejected> {
@@ -49,6 +75,10 @@ pub fn reject_extra_photos(
         let window_ms = i64::from(burst.window_secs) * 1000;
         let groups = group_bursts(candidates, window_ms);
         candidates = keep_best(groups, 1, "burst", &mut rejected);
+    }
+
+    if quality.enabled {
+        candidates = remove_low_quality(candidates, quality, &mut rejected);
     }
 
     if interval.enabled {
@@ -93,6 +123,39 @@ fn remove_copies(candidates: Vec<Candidate>, rejected: &mut Vec<Rejected>) -> Ve
                 });
             }
             None => kept.push(candidate),
+        }
+    }
+    kept
+}
+
+/// Move photos with a low score to `rejected`, except favorites and the best photos of
+/// each year, so that years with few photos are not emptied.
+fn remove_low_quality(
+    candidates: Vec<Candidate>,
+    config: &QualityConfig,
+    rejected: &mut Vec<Rejected>,
+) -> Vec<Candidate> {
+    let mut years: HashMap<String, Vec<Candidate>> = HashMap::new();
+    for candidate in candidates {
+        let year = candidate.timestamp.get(..4).unwrap_or_default().to_string();
+        years.entry(year).or_default().push(candidate);
+    }
+
+    let mut kept = Vec::new();
+    for mut year in years.into_values() {
+        year.sort_by(best_first);
+        for (rank, candidate) in year.into_iter().enumerate() {
+            if candidate.favorite
+                || candidate.quality >= config.min_score
+                || rank < config.min_per_year as usize
+            {
+                kept.push(candidate);
+            } else {
+                rejected.push(Rejected {
+                    candidate,
+                    reason: "low_quality",
+                });
+            }
         }
     }
     kept
@@ -174,8 +237,17 @@ mod tests {
             timestamp: timestamp.to_string(),
             path: PathBuf::from(id),
             favorite: false,
+            metrics: QualityMetrics::default(),
             quality,
             thumbnail: None,
+        }
+    }
+
+    fn quality(enabled: bool) -> QualityConfig {
+        QualityConfig {
+            enabled,
+            min_score: 0.5,
+            min_per_year: 2,
         }
     }
 
@@ -216,7 +288,12 @@ mod tests {
 
     #[test]
     fn test_burst_keeps_best_photo() {
-        let rejected = reject_extra_photos(issue_40_photos(), &burst(true), &interval(false, 1));
+        let rejected = reject_extra_photos(
+            issue_40_photos(),
+            &quality(false),
+            &burst(true),
+            &interval(false, 1),
+        );
         assert_eq!(
             rejected_ids(&rejected),
             [("1", "burst"), ("3", "burst"), ("4", "burst")]
@@ -225,7 +302,12 @@ mod tests {
 
     #[test]
     fn test_daily_limit_applies_after_burst() {
-        let rejected = reject_extra_photos(issue_40_photos(), &burst(true), &interval(true, 1));
+        let rejected = reject_extra_photos(
+            issue_40_photos(),
+            &quality(false),
+            &burst(true),
+            &interval(true, 1),
+        );
         assert_eq!(
             rejected_ids(&rejected),
             [
@@ -241,7 +323,8 @@ mod tests {
     fn test_favorite_wins_over_quality() {
         let mut photos = issue_40_photos();
         photos[2].favorite = true;
-        let rejected = reject_extra_photos(photos, &burst(false), &interval(true, 1));
+        let rejected =
+            reject_extra_photos(photos, &quality(false), &burst(false), &interval(true, 1));
         assert!(rejected.iter().all(|r| r.candidate.asset_id != "4"));
         assert_eq!(rejected.len(), 4);
     }
@@ -252,20 +335,64 @@ mod tests {
             photo("a", "2024-01-01T12:00:00.000Z", 0.5),
             photo("b", "2024-01-02T12:00:00.000Z", 0.1),
         ];
-        assert!(reject_extra_photos(photos, &burst(true), &interval(true, 1)).is_empty());
+        assert!(
+            reject_extra_photos(photos, &quality(false), &burst(true), &interval(true, 1))
+                .is_empty()
+        );
     }
 
     #[test]
     fn test_nothing_rejected_when_disabled() {
-        assert!(
-            reject_extra_photos(issue_40_photos(), &burst(false), &interval(false, 1)).is_empty()
-        );
+        assert!(reject_extra_photos(
+            issue_40_photos(),
+            &quality(false),
+            &burst(false),
+            &interval(false, 1)
+        )
+        .is_empty());
     }
 
     #[test]
     fn test_invalid_timestamps_are_not_bursts() {
         let photos = vec![photo("a", "a", 0.5), photo("b", "b", 0.5)];
-        assert!(reject_extra_photos(photos, &burst(true), &interval(false, 1)).is_empty());
+        assert!(
+            reject_extra_photos(photos, &quality(false), &burst(true), &interval(false, 1))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn test_low_quality_keeps_best_photos_of_each_year() {
+        let mut photos = vec![
+            photo("a1", "2004-01-01T12:00:00.000Z", 0.1),
+            photo("a2", "2004-01-02T12:00:00.000Z", 0.2),
+            photo("b1", "2005-01-01T12:00:00.000Z", 0.9),
+            photo("b2", "2005-01-02T12:00:00.000Z", 0.6),
+            photo("b3", "2005-01-03T12:00:00.000Z", 0.4),
+            photo("b4", "2005-01-04T12:00:00.000Z", 0.3),
+        ];
+        photos[5].favorite = true;
+        let rejected =
+            reject_extra_photos(photos, &quality(true), &burst(false), &interval(false, 1));
+        assert_eq!(rejected_ids(&rejected), [("b3", "low_quality")]);
+    }
+
+    #[test]
+    fn test_score_uses_the_usual_pitch() {
+        let mut photos: Vec<Candidate> = (0..10)
+            .map(|i| {
+                let mut photo = photo(&i.to_string(), "2024-01-01T12:00:00.000Z", 0.0);
+                photo.metrics.pose = Some((0.0, if i == 0 { 5.0 } else { -10.0 }));
+                photo
+            })
+            .collect();
+        score_photos(&mut photos);
+        assert!((photos[1].quality - 1.0).abs() < 1e-6);
+        assert!((photos[0].quality - 0.5).abs() < 1e-6);
+
+        // Not enough photos to know the usual pitch
+        score_photos(&mut photos[..5]);
+        assert!(photos[1].quality < photos[0].quality);
     }
 
     #[test]
@@ -286,11 +413,17 @@ mod tests {
         photos[1].thumbnail = gradient(3);
         photos[2].thumbnail = gradient(1);
 
-        let rejected = reject_extra_photos(photos.clone(), &burst(false), &interval(false, 1));
+        let rejected = reject_extra_photos(
+            photos.clone(),
+            &quality(false),
+            &burst(false),
+            &interval(false, 1),
+        );
         assert_eq!(rejected_ids(&rejected), [("copy", "duplicate")]);
 
         // The favorite status of the copy is not lost
-        let rejected = reject_extra_photos(photos, &burst(false), &interval(true, 1));
+        let rejected =
+            reject_extra_photos(photos, &quality(false), &burst(false), &interval(true, 1));
         assert_eq!(
             rejected_ids(&rejected),
             [("copy", "duplicate"), ("other", "time_interval")]

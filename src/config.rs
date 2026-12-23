@@ -541,6 +541,43 @@ pub enum TimeRange {
     Month,
 }
 
+/// Overall quality filter configuration.
+///
+/// Leaves out photos that pass all the other filters but are mediocre overall.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QualityConfig {
+    /// Whether the quality filter is enabled.
+    pub enabled: bool,
+
+    /// Photos with a lower score are skipped (0.0-1.0).
+    pub min_score: f32,
+
+    /// Number of photos to keep for each year, even with a lower score.
+    pub min_per_year: u32,
+}
+
+impl Default for QualityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_score: 0.45,
+            min_per_year: 5,
+        }
+    }
+}
+
+impl QualityConfig {
+    /// Validate the configuration values.
+    pub fn validate(&self) -> Result<()> {
+        if self.enabled && !(0.0..=1.0).contains(&self.min_score) {
+            return Err(Error::Config(
+                "Quality min_score must be between 0.0 and 1.0".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Burst filter configuration.
 ///
 /// Keeps only the best of the photos taken within a short time window.
@@ -692,6 +729,10 @@ pub struct ProcessingConfig {
     /// Burst filter settings.
     #[serde(default)]
     pub burst: BurstConfig,
+
+    /// Overall quality filter settings.
+    #[serde(default)]
+    pub quality: QualityConfig,
 }
 
 impl Default for ProcessingConfig {
@@ -712,6 +753,7 @@ impl Default for ProcessingConfig {
             timestamp: TimestampConfig::default(),
             time_interval: TimeIntervalConfig::default(),
             burst: BurstConfig::default(),
+            quality: QualityConfig::default(),
         }
     }
 }
@@ -730,6 +772,7 @@ impl ProcessingConfig {
         self.brightness.validate()?;
         self.head_pose.validate()?;
         self.sunglasses.validate()?;
+        self.quality.validate()?;
         self.obstruction.validate()?;
         self.eye_filter.validate()?;
         self.output.validate()?;

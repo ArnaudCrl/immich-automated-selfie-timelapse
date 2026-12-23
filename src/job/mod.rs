@@ -17,7 +17,7 @@ use crate::video::compile_timelapse;
 use crate::web::{AppState, AtomicSkipStats, JobStatus, Progress};
 
 use processing::{process_single_asset, AssetProcessResult, DebugDirs, OutputDirs};
-use selection::reject_extra_photos;
+use selection::{reject_extra_photos, score_photos};
 
 use futures_util::stream::{self, StreamExt, TryStreamExt};
 use std::path::PathBuf;
@@ -317,16 +317,18 @@ async fn run_job_inner(
         return Err(Error::Cancelled);
     }
 
-    // Now that all photos have a score, remove those exceeding the burst and time limits
-    let candidates = results
+    // Now that all photos are measured, choose the best ones
+    let mut candidates: Vec<_> = results
         .iter()
         .filter_map(|result| match result {
             AssetProcessResult::Success(candidate) => Some(candidate.clone()),
             _ => None,
         })
         .collect();
+    score_photos(&mut candidates);
     let rejected = reject_extra_photos(
         candidates,
+        &config.processing.quality,
         &config.processing.burst,
         &config.processing.time_interval,
     );

@@ -24,6 +24,7 @@ Use Immich's built-in face recognition to find all photos of a person, then runs
 - **Brightness filtering** - Removes photos that are too dark or overexposed
 - **Face resolution filtering** - Skips photos where the face is too small
 - **Photo limiting** - Keeps the best photos per day/week/month to avoid over-representing busy periods (Immich favorites are picked first)
+- **Quality filter** - Skips photos that are mediocre overall (head angle, sharpness and eyes), while keeping the best photos of each year
 - **Duplicate removal** - Keeps a single version of photos present several times in the library, with the oldest date
 - **Burst filtering** - Optionally keeps only the best of the photos taken within a few seconds
 - **Timestamp overlay** - Optionally overlays the date on each frame

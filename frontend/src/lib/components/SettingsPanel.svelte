@@ -99,6 +99,11 @@
             enabled: config.processing.burst.enabled,
             window_secs: Number(config.processing.burst.window_secs),
           },
+          quality: {
+            enabled: config.processing.quality.enabled,
+            min_score: Number(config.processing.quality.min_score),
+            min_per_year: Math.max(0, Math.round(Number(config.processing.quality.min_per_year) || 0)),
+          },
         },
         video: {
           enabled: config.video.enabled,
@@ -561,6 +566,56 @@
                             >{label}</button>
                           {/each}
                         </div>
+                      </div>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+
+              <!-- Quality Filter Section -->
+              <div class="setting-section">
+                <div class="section-header">
+                  <span class="section-title">Quality Filter</span>
+                  <input
+                    type="checkbox"
+                    bind:checked={config.processing.quality.enabled}
+                  />
+                </div>
+
+                {#if config.processing.quality.enabled}
+                  <div class="sub-settings-group">
+                    <div class="setting-row">
+                      <label for="quality-score">
+                        <span class="setting-label">Min Score</span>
+                        <span class="setting-hint">Combines head angle, sharpness and eyes. Higher values discard more photos</span>
+                      </label>
+                      <div class="setting-control">
+                        <input
+                          id="quality-score"
+                          type="range"
+                          bind:value={config.processing.quality.min_score}
+                          min="0.1"
+                          max="0.9"
+                          step="0.01"
+                        />
+                        <span class="value">{Math.round(config.processing.quality.min_score * 100)}%</span>
+                      </div>
+                    </div>
+                    <div class="setting-row">
+                      <label for="quality-per-year">
+                        <span class="setting-label">Always Keep</span>
+                        <span class="setting-hint">Best photos of each year kept even with a low score</span>
+                      </label>
+                      <div class="setting-control">
+                        <input
+                          id="quality-per-year"
+                          type="number"
+                          class="inline-number"
+                          bind:value={config.processing.quality.min_per_year}
+                          min="0"
+                          max="1000"
+                        />
+                        <span class="setting-label">per year</span>
                       </div>
                     </div>
                   </div>

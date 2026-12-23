@@ -135,7 +135,7 @@ pub async fn process_single_asset(
             image,
             asset_id,
             timestamp,
-            quality,
+            metrics,
             thumbnail,
             ..
         } => {
@@ -192,7 +192,8 @@ pub async fn process_single_asset(
                 timestamp,
                 path: output_path,
                 favorite: asset.is_favorite,
-                quality,
+                metrics,
+                quality: 0.0,
                 thumbnail,
             })
         }

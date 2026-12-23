@@ -70,7 +70,7 @@
           },
           eye_filter: {
             enabled: config.processing.eye_filter.enabled,
-            min_ear: Number(config.processing.eye_filter.min_ear),
+            min_open_probability: Number(config.processing.eye_filter.min_open_probability),
           },
           output: {
             size: Math.max(64, Math.min(4096, Number(config.processing.output.size) || 512)),
@@ -410,22 +410,22 @@
                 {#if config.processing.eye_filter.enabled}
                   <div class="sub-settings-group">
                     <div class="setting-row">
-                      <label for="min-ear">
+                      <label for="min-eye-opening">
                         <span class="setting-label">Minimum eye opening</span>
-                        <span class="setting-hint">Discard image if Eye Aspect Ratio is below this value</span>
+                        <span class="setting-hint">Higher values discard more photos</span>
                       </label>
                       <div class="setting-control-with-visual">
                         <input
-                          id="min-ear"
+                          id="min-eye-opening"
                           type="range"
-                          bind:value={config.processing.eye_filter.min_ear}
-                          min="0.1"
-                          max="0.4"
-                          step="0.02"
+                          bind:value={config.processing.eye_filter.min_open_probability}
+                          min="0.05"
+                          max="0.95"
+                          step="0.05"
                         />
-                        <span class="value">{config.processing.eye_filter.min_ear.toFixed(2)}</span>
+                        <span class="value">{Math.round(config.processing.eye_filter.min_open_probability * 100)}%</span>
                         <div class="inline-visual-indicator">
-                          <EyeIndicator ear={config.processing.eye_filter.min_ear} />
+                          <EyeIndicator openness={config.processing.eye_filter.min_open_probability} />
                         </div>
                       </div>
                     </div>

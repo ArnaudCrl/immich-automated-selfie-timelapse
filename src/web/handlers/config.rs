@@ -183,10 +183,13 @@ fn validate_processing_config(proc: &ProcessingConfigUpdate) -> Result<(), Valid
     }
 
     if let Some(ref ef) = proc.eye_filter {
-        if ef.enabled && !(0.0..=0.5).contains(&ef.min_ear) {
+        if ef.enabled && !(0.0..=1.0).contains(&ef.min_open_probability) {
             return Err(ValidationError::new(
-                "processing.eye_filter.min_ear",
-                format!("must be between 0.0 and 0.5, got {}", ef.min_ear),
+                "processing.eye_filter.min_open_probability",
+                format!(
+                    "must be between 0.0 and 1.0, got {}",
+                    ef.min_open_probability
+                ),
             ));
         }
     }

@@ -1,7 +1,7 @@
 //! Sunglasses filter step.
 
 use crate::config::Config;
-use crate::models::SunglassesModel;
+use crate::models::Classifier;
 use crate::pipeline::{computed_keys, BoundingBox, PipelineContext, ProcessingStep, StepOutcome};
 use async_trait::async_trait;
 use image::DynamicImage;
@@ -12,8 +12,7 @@ const HEAD_SIZE_RATIO: f32 = 1.3;
 
 /// Skips photos where the person is wearing sunglasses.
 ///
-/// The eye filter does not detect them, since the landmark model guesses
-/// the position of open eyes behind the glasses.
+/// The eye filter is not trained to detect them.
 pub struct SunglassesStep;
 
 #[async_trait]
@@ -32,7 +31,7 @@ impl ProcessingStep for SunglassesStep {
             Err(e) => return StepOutcome::Error { ctx, error: e },
         };
 
-        let model = match SunglassesModel::global() {
+        let model = match Classifier::sunglasses() {
             Ok(m) => m,
             Err(e) => {
                 tracing::warn!("Sunglasses model not available, skipping check: {}", e);

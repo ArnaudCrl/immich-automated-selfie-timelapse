@@ -72,6 +72,9 @@ RUN mkdir -p models && \
     curl -fsSL -o models/sgc_is_s_48x48.onnx \
         https://github.com/PINTO0309/SGC/releases/download/onnx/sgc_is_s_48x48.onnx && \
     echo "005daa03aaa0f7120d94300e1115633cd886f7846e4321af11854bfd880873da  models/sgc_is_s_48x48.onnx" | sha256sum -c && \
+    curl -fsSL -o models/ocec_s.onnx \
+        https://github.com/PINTO0309/OCEC/releases/download/onnx/ocec_s.onnx && \
+    echo "9a346a08b256ad70725044cd2aa582858e108c6f45d42a9c3415afc604ba9b64  models/ocec_s.onnx" | sha256sum -c && \
     curl -fsSL -o /tmp/shape_predictor.dat.bz2 \
         https://dlib.net/files/shape_predictor_68_face_landmarks.dat.bz2 && \
     echo "7d6637b8f34ddb0c1363e09a4628acb34314019ec3566fd66b80c04dda6980f5  /tmp/shape_predictor.dat.bz2" | sha256sum -c && \

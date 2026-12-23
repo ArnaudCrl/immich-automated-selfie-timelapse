@@ -98,6 +98,11 @@ impl Landmarks {
         Point::new(x, y)
     }
 
+    /// Landmarks around the left and right eyes.
+    pub fn eyes(&self) -> [&[Point]; 2] {
+        [&self.points[36..42], &self.points[42..48]]
+    }
+
     /// Nose tip (point 30).
     pub fn nose_tip(&self) -> Point {
         self.points[30]
@@ -116,43 +121,6 @@ impl Landmarks {
     /// Right mouth corner (point 54).
     pub fn right_mouth(&self) -> Point {
         self.points[54]
-    }
-
-    /// Calculate Eye Aspect Ratio (EAR) for blink detection.
-    ///
-    /// EAR is computed as:
-    /// EAR = (||p2-p6|| + ||p3-p5||) / (2 * ||p1-p4||)
-    ///
-    /// Where p1-p6 are the 6 eye landmark points.
-    /// For left eye: points 36-41
-    /// For right eye: points 42-47
-    pub fn eye_aspect_ratio(&self) -> EyeAspectRatio {
-        let left_ear = Self::compute_ear(&self.points[36..42]);
-        let right_ear = Self::compute_ear(&self.points[42..48]);
-        EyeAspectRatio {
-            left: left_ear,
-            right: right_ear,
-        }
-    }
-
-    /// Compute EAR for a single eye given 6 landmark points.
-    fn compute_ear(eye: &[Point]) -> f32 {
-        if eye.len() != 6 {
-            return 0.0;
-        }
-
-        // Vertical distances
-        let v1 = Self::distance(&eye[1], &eye[5]); // p2-p6
-        let v2 = Self::distance(&eye[2], &eye[4]); // p3-p5
-
-        // Horizontal distance
-        let h = Self::distance(&eye[0], &eye[3]); // p1-p4
-
-        if h == 0.0 {
-            return 0.0;
-        }
-
-        (v1 + v2) / (2.0 * h)
     }
 
     /// Euclidean distance between two points.
@@ -192,19 +160,5 @@ impl HeadPose {
     /// Check if the pose is within acceptable thresholds.
     pub fn is_frontal(&self, yaw_threshold: f32) -> bool {
         self.yaw.abs() <= yaw_threshold
-    }
-}
-
-/// Eye Aspect Ratio for blink detection.
-#[derive(Debug, Clone, Copy)]
-pub struct EyeAspectRatio {
-    pub left: f32,
-    pub right: f32,
-}
-
-impl EyeAspectRatio {
-    /// Check if eyes are sufficiently open.
-    pub fn eyes_open(&self, threshold: f32) -> bool {
-        self.left >= threshold && self.right >= threshold
     }
 }

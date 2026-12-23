@@ -5,7 +5,7 @@
 //!
 //! Model source: https://github.com/PINTO0309/DMHead
 //! Input: 224x224 RGB image
-//! Output: [yaw, pitch, roll] in degrees
+//! Output: [yaw, roll, pitch] in degrees
 
 use crate::error::{Error, Result};
 use crate::models::load_session;
@@ -118,7 +118,7 @@ impl DMHeadModel {
             .run(ort::inputs![input_name => input_tensor])
             .map_err(|e| Error::Model(format!("DMHead inference failed: {}", e)))?;
 
-        // Extract output: [1, 3] containing [yaw, pitch, roll]
+        // Extract output: [1, 3] containing [yaw, roll, pitch]
         // Get the first output (model may use different output names)
         let output_value = outputs
             .iter()
@@ -138,8 +138,8 @@ impl DMHeadModel {
         }
 
         let yaw = output_data[0];
-        let pitch = output_data[1];
-        let roll = output_data[2];
+        let roll = output_data[1];
+        let pitch = output_data[2];
 
         Ok(HeadPose { yaw, pitch, roll })
     }

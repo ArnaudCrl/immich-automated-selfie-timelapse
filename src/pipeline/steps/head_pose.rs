@@ -246,6 +246,14 @@ impl ProcessingStep for HeadPoseStep {
             }
         };
 
+        tracing::debug!(
+            "Asset {} head pose: yaw {:.1}, pitch {:.1}, roll {:.1}",
+            ctx.asset_id,
+            pose.yaw,
+            pose.pitch,
+            pose.roll
+        );
+
         // Store pose in computed values
         ctx.set_computed(computed_keys::HEAD_POSE, ComputedValue::HeadPose(pose));
 

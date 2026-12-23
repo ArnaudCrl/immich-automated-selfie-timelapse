@@ -70,6 +70,7 @@ impl ProcessingStep for EyeFilterStep {
                 }
             }
         };
+        tracing::debug!("Asset {} eyes open: {:.2}", ctx.asset_id, open);
         ctx.set_computed(computed_keys::EYES_OPEN, ComputedValue::Float(open));
 
         let min_open = config.processing.eye_filter.min_open_probability;

@@ -348,6 +348,37 @@ impl SunglassesConfig {
     }
 }
 
+/// Obstructed faces filter configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ObstructionConfig {
+    /// Whether the obstruction filter is enabled.
+    pub enabled: bool,
+
+    /// Photos with a larger part of the face covered are skipped (0.0-1.0).
+    pub max_covered: f32,
+}
+
+impl Default for ObstructionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_covered: 0.04,
+        }
+    }
+}
+
+impl ObstructionConfig {
+    /// Validate the configuration values.
+    pub fn validate(&self) -> Result<()> {
+        if self.enabled && !(0.0..=1.0).contains(&self.max_covered) {
+            return Err(Error::Config(
+                "Obstruction max_covered must be between 0.0 and 1.0".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Eye filter configuration for blink detection.
 ///
 /// Uses the OCEC ONNX model on each eye, located from the facial landmarks.
@@ -634,6 +665,10 @@ pub struct ProcessingConfig {
     #[serde(default)]
     pub sunglasses: SunglassesConfig,
 
+    /// Obstructed faces filter settings.
+    #[serde(default)]
+    pub obstruction: ObstructionConfig,
+
     /// Eye filter settings (blink detection).
     #[serde(default)]
     pub eye_filter: EyeFilterConfig,
@@ -670,6 +705,7 @@ impl Default for ProcessingConfig {
             brightness: BrightnessConfig::default(),
             head_pose: HeadPoseConfig::default(),
             sunglasses: SunglassesConfig::default(),
+            obstruction: ObstructionConfig::default(),
             eye_filter: EyeFilterConfig::default(),
             output: OutputConfig::default(),
             alignment: AlignmentConfig::default(),
@@ -694,6 +730,7 @@ impl ProcessingConfig {
         self.brightness.validate()?;
         self.head_pose.validate()?;
         self.sunglasses.validate()?;
+        self.obstruction.validate()?;
         self.eye_filter.validate()?;
         self.output.validate()?;
         self.alignment.validate()?;

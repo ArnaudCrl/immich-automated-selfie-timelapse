@@ -109,7 +109,7 @@ impl ProcessingStep for AlignmentStep {
 /// 2x3 affine transformation matrix.
 /// Represents the transformation: [x', y'] = [[a, b, c], [d, e, f]] * [x, y, 1]
 #[derive(Debug, Clone, Copy)]
-struct AffineMatrix {
+pub(super) struct AffineMatrix {
     a: f32,
     b: f32,
     c: f32,
@@ -171,7 +171,7 @@ impl AffineMatrix {
     }
 
     /// Transform a point using this matrix.
-    fn transform_point(&self, x: f32, y: f32) -> (f32, f32) {
+    pub(super) fn transform_point(&self, x: f32, y: f32) -> (f32, f32) {
         (
             self.a * x + self.b * y + self.c,
             self.d * x + self.e * y + self.f,
@@ -186,7 +186,7 @@ impl AffineMatrix {
 /// 2. Compute rotation angle to make eyes horizontal
 /// 3. Compute scale to match desired inter-eye distance
 /// 4. Combine translation, rotation, scale, and final translation into one matrix
-fn calculate_eye_alignment_transform(
+pub(super) fn calculate_eye_alignment_transform(
     left_eye: Point,
     right_eye: Point,
     output_size: u32,
@@ -248,7 +248,7 @@ fn calculate_eye_alignment_transform(
 /// Uses inverse mapping to avoid holes in the output. Coordinates outside the image
 /// replicate the edge pixels. When the image is reduced, several samples are averaged
 /// per output pixel to avoid aliasing; otherwise bicubic interpolation keeps it sharp.
-fn apply_affine_transform(
+pub(super) fn apply_affine_transform(
     image: &DynamicImage,
     transform: &AffineMatrix,
     output_size: u32,

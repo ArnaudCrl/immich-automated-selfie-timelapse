@@ -84,6 +84,12 @@ docker run -d \
 
 Then open **http://your_server:5000** to access the web interface.
 
+### CPU requirements
+
+The Docker image runs on any x86_64 or ARM64 CPU. AVX/AVX2 support is **not** required, so it also works on older machines and low-power NAS devices (e.g. Intel Celeron), although processing will be slower.
+
+Versions up to 2.3.0 required AVX2 and crashed at startup without it (container exiting with code 132). If you have this problem, update to the latest image.
+
 ### Volumes
 
 *Ensure correct read/write permissions to the config and output folders.*
